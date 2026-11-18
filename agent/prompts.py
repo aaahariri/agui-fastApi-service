@@ -14,6 +14,8 @@ All prompts are designed to work with Pydantic AI's structured output capabiliti
 ensuring type-safe, validated responses.
 """
 
+import re
+
 # ============================================================================
 # CONTENT ANALYSIS PROMPT
 # ============================================================================
@@ -620,6 +622,10 @@ Return a JSON array of component specifications:
 9. **Hold All Text**: Use as many components as needed to carry every sentence of the document word for word.
 
 Begin your component selection now."""
+
+# The figure kinds the prompt offers, read from its `**kind**` list so the prompt is the one source.
+_KIND_SECTION = COMPONENT_SELECTION_PROMPT.split("**kind**", 1)[1].split("**Fields**", 1)[0]
+FIGURE_KINDS: frozenset[str] = frozenset(re.findall(r'^- `"([a-z]+)"`', _KIND_SECTION, flags=re.MULTILINE))
 
 
 # ============================================================================

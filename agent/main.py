@@ -23,6 +23,7 @@ from agent import agent, DashboardState, run_direct_pipeline
 from pydantic_ai.ag_ui import StateDeps
 from logger import logger, reset_log_file
 from section_orchestrator import MAX_INPUT_CHARS
+from section_api import plan_response, section_response
 from codex_backend import refuse_codex_when_deployed, resolved_backend
 
 # Configuration
@@ -275,6 +276,21 @@ async def sync_generate_endpoint(request: Request):
     return JSONResponse(state.model_dump())
 
 
+# Plan and per-section endpoints: the app plans without a model call, then builds sections in parallel
+async def generate_plan_endpoint(request: Request):
+    """Split source blocks into sections (no LLM call)."""
+    if err := verify_api_key(request):
+        return err
+    return await plan_response(request)
+
+
+async def generate_section_endpoint(request: Request):
+    """Build one section: components with section-scoped ids, row groups and source references."""
+    if err := verify_api_key(request):
+        return err
+    return await section_response(request)
+
+
 # Info endpoint for debugging / CopilotKit compatibility
 async def info_endpoint(request: Request):
     """Return agent information."""
@@ -308,6 +324,8 @@ async def root_get_endpoint(request: Request):
         "endpoints": {
             "run_agent": "POST /",
             "generate_sync": "POST /api/generate",
+            "generate_plan": "POST /generate/plan",
+            "generate_section": "POST /generate/section",
             "info": "GET /info",
             "health": "GET /health",
         },
@@ -326,6 +344,8 @@ async def root_handler(request: Request):
 # Add routes to the app
 app.routes.append(Route("/", root_handler, methods=["GET", "POST"]))
 app.routes.append(Route("/api/generate", sync_generate_endpoint, methods=["POST"]))
+app.routes.append(Route("/generate/plan", generate_plan_endpoint, methods=["POST"]))
+app.routes.append(Route("/generate/section", generate_section_endpoint, methods=["POST"]))
 app.routes.append(Route("/info", info_endpoint, methods=["GET"]))
 app.routes.append(Route("/health", health_endpoint, methods=["GET"]))
 

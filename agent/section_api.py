@@ -1,0 +1,225 @@
+"""
+POST /generate/plan and POST /generate/section.
+
+The plan splits the document's source blocks into sections without a model call. A section request builds
+ONE section with the existing pipelines (the short pipeline, or the per-section builder) and returns its
+components with section-scoped ids (`s{n}-{k}`), row groups (`s{n}-row-{r}`) and source references.
+"""
+
+import asyncio
+from functools import partial
+from typing import Awaitable, Callable, Literal, TypeVar
+
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from a2ui_generator import A2UIComponent
+from agent import DashboardState, run_direct_pipeline
+from llm_orchestrator import apply_layout_and_zone, build_a2ui_component, expand_component_specs, select_components_with_llm
+from logger import logger
+from section_orchestrator import (
+    MAX_CONCURRENCY,
+    MAX_INPUT_CHARS,
+    MIN_SECTIONS,
+    PSEUDO_CHUNK_CHARS,
+    PSEUDO_MIN_CHARS,
+    InputTooLongError,
+    _build_section,
+)
+from source_refs import SourceRef, component_refs
+from usage import log_usage, start_usage, stop_usage
+
+Mode = Literal["short", "sections"]
+_LIST_KINDS = frozenset({"bulletList", "orderedList", "taskList"})
+DEFAULT_HEADING_LEVEL = 2
+
+
+class SourceBlock(BaseModel):
+    """One unit of the document: its id, its node kind and its normalised text."""
+
+    id: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
+    text: str
+    # Reason: the plan needs the heading level; the caller sends it for kind "heading" (absent = level 2).
+    level: int | None = Field(default=None, ge=1, le=6)
+
+
+def _unique_ids(blocks: list[SourceBlock]) -> list[SourceBlock]:
+    ids = [b.id for b in blocks]
+    if len(ids) != len(set(ids)):
+        raise ValueError("source_blocks ids must be unique")
+    return blocks
+
+
+class PlanRequest(BaseModel):
+    source_blocks: list[SourceBlock] = Field(min_length=1)
+    _unique = field_validator("source_blocks")(_unique_ids)
+
+
+class SectionRequest(BaseModel):
+    mode: Mode
+    index: int = Field(ge=0)
+    title: str = ""
+    source_blocks: list[SourceBlock] = Field(min_length=1)
+    _unique = field_validator("source_blocks")(_unique_ids)
+
+
+class PlannedSection(BaseModel):
+    index: int
+    title: str
+    block_ids: list[str]
+
+
+class PlanResponse(BaseModel):
+    mode: Mode
+    sections: list[PlannedSection]
+
+
+def block_markdown(block: SourceBlock) -> str:
+    """A block as markdown, so the existing pipelines read the same structure the old /api/generate got."""
+    if block.kind == "heading":
+        return f"{'#' * (block.level or DEFAULT_HEADING_LEVEL)} {block.text}"
+    if block.kind in _LIST_KINDS:
+        lines = [ln.strip() for ln in block.text.splitlines() if ln.strip()]
+        return "\n".join(f"{n}. {ln}" if block.kind == "orderedList" else f"- {ln}" for n, ln in enumerate(lines, 1))
+    return block.text
+
+
+def blocks_to_markdown(blocks: list[SourceBlock]) -> str:
+    return "\n\n".join(block_markdown(b) for b in blocks)
+
+
+def _starts_section(block: SourceBlock) -> bool:
+    return block.kind == "heading" and (block.level or DEFAULT_HEADING_LEVEL) == 2
+
+
+def plan_sections(blocks: list[SourceBlock]) -> PlanResponse:
+    """Split blocks into sections (no model call). Same routing as the old path: >= MIN_SECTIONS H2s, or a long text."""
+    length = len(blocks_to_markdown(blocks))
+    if length > MAX_INPUT_CHARS:
+        raise InputTooLongError(f"Document is {length} chars (limit {MAX_INPUT_CHARS}); split it into smaller documents.")
+    starts = [i for i, b in enumerate(blocks) if _starts_section(b)]
+    groups: list[list[SourceBlock]]
+    if len(starts) >= MIN_SECTIONS:
+        groups = [blocks[: starts[0]], *(blocks[a:b] for a, b in zip(starts, [*starts[1:], len(blocks)]))]
+    elif length > PSEUDO_MIN_CHARS:
+        groups, size = [[]], 0
+        for block in blocks:
+            cost = len(block_markdown(block)) + 2
+            if groups[-1] and size + cost > PSEUDO_CHUNK_CHARS:
+                groups.append([])
+                size = 0
+            groups[-1].append(block)
+            size += cost
+    else:
+        return PlanResponse(mode="short", sections=[PlannedSection(index=0, title="", block_ids=[b.id for b in blocks])])
+    kept = [g for g in groups if g]  # an empty preamble is left out
+    return PlanResponse(mode="sections", sections=[
+        PlannedSection(index=n, title=g[0].text.strip() if _starts_section(g[0]) else "", block_ids=[b.id for b in g])
+        for n, g in enumerate(kept)
+    ])
+
+
+def _finalize(components: list[A2UIComponent], index: int, blocks: list[SourceBlock]) -> list[dict]:
+    """Section-scoped ids and row groups (numbered in order of first use), plus each component's source references."""
+    groups: dict[str, str] = {}
+    out: list[dict] = []
+    for k, component in enumerate(components, 1):
+        layout = dict(component.layout or {})
+        if old := layout.get("group"):
+            layout["group"] = groups.setdefault(old, f"s{index}-row-{len(groups) + 1}")
+        out.append({
+            "type": component.type,
+            "id": f"s{index}-{k}",
+            "props": component.props,
+            **({"layout": layout} if layout else {}),
+            **({"zone": component.zone} if component.zone else {}),
+            "source": [r.model_dump() for r in component_refs(component, blocks)],
+        })
+    return out
+
+
+async def _build_sections_mode(req: SectionRequest) -> list[A2UIComponent]:
+    blocks = req.source_blocks
+    lead = blocks[0] if blocks[0].kind == "heading" else None
+    title = lead.text.strip() if lead else req.title.strip()
+    level = (lead.level or DEFAULT_HEADING_LEVEL) if lead else DEFAULT_HEADING_LEVEL
+    body = blocks_to_markdown(blocks[1:] if lead else blocks)
+    if len(body) > MAX_INPUT_CHARS:
+        raise InputTooLongError(f"Section is {len(body)} chars (limit {MAX_INPUT_CHARS}); split it into smaller sections.")
+    return await _build_section(
+        title, body,
+        select_fn=partial(select_components_with_llm, allow_empty=True),
+        build_fn=build_a2ui_component,
+        expand_fn=expand_component_specs,
+        apply_fn=apply_layout_and_zone,
+        semaphore=asyncio.Semaphore(MAX_CONCURRENCY),
+        level=level,
+        section_id=f"s{req.index}",
+    )
+
+
+async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
+    """The existing short pipeline (classify, layout, components), run on the section's text as one section."""
+    state = DashboardState(markdown_content=blocks_to_markdown(req.source_blocks))
+    await run_direct_pipeline(state)
+    return [
+        A2UIComponent(type=c["type"], id=c["id"], props=c["props"], layout=c.get("layout"), zone=c.get("zone"))
+        for c in state.components
+    ]
+
+
+async def build_section(req: SectionRequest) -> list[dict]:
+    components = await (_build_short_mode(req) if req.mode == "short" else _build_sections_mode(req))
+    return _finalize(components, req.index, req.source_blocks)
+
+
+async def _plan(req: PlanRequest) -> dict:
+    return plan_sections(req.source_blocks).model_dump()
+
+
+async def _section(req: SectionRequest) -> dict:
+    return {"components": await build_section(req)}
+
+
+M = TypeVar("M", PlanRequest, SectionRequest)
+
+
+def _error(status: int, message: str, retryable: bool, details: list[dict] | None = None) -> JSONResponse:
+    return JSONResponse({"error": message, "retryable": retryable, **({"details": details} if details else {})}, status_code=status)
+
+
+async def serve(request: Request, endpoint: str, model: type[M], run: Callable[[M], Awaitable[dict]]) -> JSONResponse:
+    """Parse and validate the body (4xx, not retryable), run it (5xx, retryable) and log one usage line."""
+    totals, token = start_usage()
+    section: int | None = None
+    try:
+        try:
+            raw = await request.json()
+        except Exception:
+            return _error(400, "Invalid JSON body", False)
+        try:
+            req = model.model_validate(raw)
+        except ValidationError as exc:
+            details = [{"loc": [str(p) for p in e["loc"]], "msg": e["msg"]} for e in exc.errors(include_url=False, include_context=False, include_input=False)]
+            return _error(422, "Invalid request", False, details)
+        section = req.index if isinstance(req, SectionRequest) else None
+        try:
+            return JSONResponse(await run(req))
+        except InputTooLongError as exc:
+            return _error(422, str(exc), False)
+        except Exception as exc:
+            logger.exception(f"[{endpoint}] failed")
+            return _error(500, str(exc), True)
+    finally:
+        stop_usage(token)
+        log_usage(endpoint, section, totals)
+
+
+async def plan_response(request: Request) -> JSONResponse:
+    return await serve(request, "/generate/plan", PlanRequest, _plan)
+
+
+async def section_response(request: Request) -> JSONResponse:
+    return await serve(request, "/generate/section", SectionRequest, _section)

@@ -115,6 +115,7 @@ Returns the complete `DashboardState`:
 |--------|------|-------|
 | 400 | `{"error": "Invalid JSON body"}` | Malformed JSON |
 | 400 | `{"error": "markdown_content is required and must be non-empty"}` | Missing or blank input |
+| 422 | `{"error": "..."}` | Document over 120000 characters, or over the model's context window |
 | 500 | `{"error": "<message>"}` | Pipeline or LLM failure |
 
 ### Latency
@@ -123,9 +124,146 @@ This endpoint blocks until the full pipeline completes (content analysis + compo
 
 ---
 
+## POST /generate/plan — Section Plan (no model call)
+
+Splits a document's source blocks into sections. No LLM is called. The caller then builds each section with `POST /generate/section`, in parallel if it wants.
+
+### Request
+
+```json
+{
+  "source_blocks": [
+    { "id": "b1", "kind": "heading", "level": 1, "text": "Report" },
+    { "id": "b2", "kind": "paragraph", "text": "Intro text." },
+    { "id": "b3", "kind": "heading", "level": 2, "text": "Market" }
+  ]
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `source_blocks` | array (min 1) | Yes | The document's units in order. Ids must be unique. |
+| `source_blocks[].id` | string | Yes | Block id, echoed back in `block_ids` |
+| `source_blocks[].kind` | string | Yes | Node kind: `paragraph`, `heading`, `bulletList`, `orderedList`, `taskList`, `dataTable`, `figureBlock`, ... |
+| `source_blocks[].text` | string | Yes | The normalised text of the block |
+| `source_blocks[].level` | integer 1-6 | No | Heading level for `kind: "heading"`; absent means 2 |
+
+### Response (200)
+
+```json
+{
+  "mode": "sections",
+  "sections": [
+    { "index": 0, "title": "", "block_ids": ["b1", "b2"] },
+    { "index": 1, "title": "Market", "block_ids": ["b3", "b4"] }
+  ]
+}
+```
+
+- `mode` is `"sections"` when the document has 4 or more level-2 headings, or its text is longer than 30000 characters; otherwise `"short"` (one section, index 0, all blocks).
+- A level-2 heading starts a section and is that section's first block; `title` is its text.
+- Blocks before the first level-2 heading are the preamble, section 0 with `title: ""`. A document that starts with a level-2 heading has no preamble section; indexes still run from 0 without gaps.
+- A long document with fewer than 4 level-2 headings is cut at block boundaries into pseudo-sections of about 7000 characters (`title: ""`).
+- Every input block id appears in exactly one section, in input order.
+
+### Errors
+
+Every error body is `{"error": "<message>", "retryable": bool}`; validation errors add `"details": [{"loc": [...], "msg": "..."}]`.
+
+| Status | Cause | Retryable |
+|--------|-------|-----------|
+| 400 | Malformed JSON | No |
+| 401 | Missing or wrong API key | No |
+| 422 | Invalid body (empty `source_blocks`, duplicate ids, bad level) or text over 120000 characters | No |
+
+---
+
+## POST /generate/section — Build One Section
+
+Builds one section from the subset of source blocks the plan assigned to it.
+
+### Request
+
+```json
+{
+  "mode": "sections",
+  "index": 1,
+  "title": "Market",
+  "source_blocks": [
+    { "id": "b3", "kind": "heading", "level": 2, "text": "Market" },
+    { "id": "b4", "kind": "paragraph", "text": "The market grew 12% in 2025." }
+  ]
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `mode` | `"short"` or `"sections"` | Yes | `short` runs the short pipeline (classify, layout, components) on the blocks as one section; `sections` runs the per-section builder |
+| `index` | integer >= 0 | Yes | Section number `n` used in ids and groups |
+| `title` | string | No | Heading text when the first block is not a heading block (a first heading block wins) |
+| `source_blocks` | array (min 1) | Yes | The section's blocks, as in `/generate/plan` |
+
+In `sections` mode a heading block at the start of the section becomes a deterministic `heading` component (its level from the block); the remaining blocks go through the model. A section with only a heading makes no model call.
+
+### Response (200)
+
+```json
+{
+  "components": [
+    {
+      "type": "heading",
+      "id": "s1-1",
+      "props": { "text": "Market", "level": 2 },
+      "layout": { "width": "full" },
+      "zone": "content",
+      "source": [{ "block_id": "b3", "start": 0, "end": 6 }]
+    },
+    {
+      "type": "calloutCard",
+      "id": "s1-2",
+      "props": { "title": "", "content": "The market grew 12% in 2025." },
+      "layout": { "width": "half", "group": "s1-row-1" },
+      "zone": "insights",
+      "source": [{ "block_id": "b4", "start": 0, "end": 28 }]
+    }
+  ]
+}
+```
+
+- `id` is `s{index}-{k}`, `k` counting from 1 in output order. Ids and groups depend only on `index`, so they are unique across sections whatever order the sections finish in.
+- `layout.group`, when present, is `s{index}-row-{r}`, `r` counting from 1: components with the same group sit side by side. `short` mode does not make rows.
+- `source` lists where the component's text came from, in block order:
+  - `{block_id, start, end}`: UTF-16 code-unit offsets into the `text` the request carried for that block. Only for `paragraph` and `heading` blocks, and only when the text occurs once.
+  - `{block_id, start: null, end: null}`: block-level. Used for tables, figures, text found in a list or other block kind, and text that occurs more than once inside one block.
+  - `[]`: no block could be named (for example a text found in several blocks).
+- The service copies text word for word; it never rewrites, shortens or translates.
+
+### Errors
+
+Same body shape as `/generate/plan`.
+
+| Status | Cause | Retryable |
+|--------|-------|-----------|
+| 400 | Malformed JSON | No |
+| 401 | Missing or wrong API key | No |
+| 422 | Invalid body (unknown `mode`, negative `index`, empty or duplicate-id `source_blocks`) or text over 120000 characters | No |
+| 500 | The section failed (model or pipeline error) | Yes |
+
+### Token usage
+
+Every request to `/generate/plan` and `/generate/section` writes one log line when it ends, including rejected and failed requests:
+
+```
+[usage] endpoint=/generate/section section=1 model=anthropic/claude-sonnet-4.6 prompt=1200 completion=300 total=1500 calls=1 usage_reported=1
+```
+
+`prompt`, `completion` and `total` sum every model call of the request (`/generate/plan` logs zeros and `calls=0`). `usage_reported` counts the calls whose provider returned token counts; the Codex backend (local only) returns none, and the Jev classifier call is not counted.
+
+---
+
 ## DashboardState Schema
 
-Shared output shape for both endpoints.
+Shared output shape for `POST /` and `POST /api/generate`.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -143,9 +281,11 @@ Shared output shape for both endpoints.
 
 ### Component Object
 
-Types use camelCase naming (15 canonical types):
+Types use camelCase naming (16 canonical types):
 
-`tldr`, `keyTakeaways`, `statCard`, `metricRow`, `dataTable`, `headlineCard`, `calloutCard`, `quoteCard`, `bulletList`, `codeBlock`, `stepCard`, `comparisonTable`, `vsCard`, `linkPreview`, `profileCard`
+`tldr`, `keyTakeaways`, `statCard`, `metricRow`, `dataTable`, `headlineCard`, `calloutCard`, `quoteCard`, `bulletList`, `codeBlock`, `stepCard`, `comparisonTable`, `vsCard`, `linkPreview`, `profileCard`, `figureBlock`
+
+`figureBlock` carries a figure spec (`props.spec` with `kind` one of `bar`, `line`, `flow`, `funnel`, and `items`); the app draws it. A spec with another kind, fewer than two labelled items or no title is dropped.
 
 ```json
 {
@@ -171,13 +311,11 @@ Types use camelCase naming (15 canonical types):
 
 ## Retry & Error Recovery
 
-The backend has **no automatic retry** on LLM failures. Specifically:
-
-- **Pydantic AI agent** uses default `retries=1` (tool validation retries only, not HTTP retries).
-- **`call_llm()` in the orchestrator** fails immediately on non-200 HTTP responses with no retry or backoff.
-- **Content analysis** degrades gracefully: if the LLM call fails, it falls back to heuristic classification. The pipeline continues.
-- **Component selection** does not retry: if the LLM call fails, the error propagates and the request fails with 500.
+- **`call_llm()` in the orchestrator** retries up to 3 attempts, with exponential backoff, on HTTP 429 and 5xx from OpenRouter. Other 4xx fail at once. After the last attempt the error propagates.
+- **Pydantic AI agent** (`POST /` only) uses default `retries=1` (tool validation retries only, not HTTP retries).
+- **Content analysis** uses the Jev classifier; if Jev is unavailable or abstains it falls back to heuristic classification and the pipeline continues.
+- **Component selection** does not retry beyond `call_llm()`: the error propagates and the request fails with 500 (`/generate/section` marks it `"retryable": true`).
 - **Individual component building** is fault-tolerant: a single component failure is skipped, generation continues for the rest.
 - **JSON parsing** has truncation recovery: partial/malformed LLM output is recovered where possible.
 
-**Consumer guidance**: Implement retry on your side for 500 errors. A simple retry with backoff (e.g. 1s, 3s, 10s) is sufficient. 400 errors are not retryable.
+**Consumer guidance**: Retry 500 errors on your side with backoff (e.g. 1s, 3s, 10s); for `/generate/section`, retry only that section. 4xx errors are not retryable.

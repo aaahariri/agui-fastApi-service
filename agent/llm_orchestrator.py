@@ -61,8 +61,10 @@ from a2ui_generator import (
 from logger import logger
 from content_analyzer import parse_markdown, ContentAnalysis, _classify_heuristic, _extract_entities
 from jev_classifier import classify_document_type
-from codex_backend import backend_is_codex, call_codex
+from codex_backend import backend_is_codex, call_codex, codex_model
+from usage import record_usage
 from prompts import (
+    FIGURE_KINDS,
     VERBATIM_COPY_RULE,
     format_content_analysis_prompt,
     format_layout_selection_prompt,
@@ -147,7 +149,10 @@ async def call_llm(prompt: str, system_prompt: str = "", max_tokens: int = 4000,
         The LLM response text
     """
     if backend_is_codex():
-        return await call_codex(prompt, system_prompt, model_override=model)
+        text = await call_codex(prompt, system_prompt, model_override=model)
+        # Reason: call_codex returns only the text, so a Codex call counts but reports no tokens.
+        record_usage(codex_model(model), None)
+        return text
 
     api_key = os.getenv("OPENROUTER_API_KEY")
     # Reason: GENERATE_MODEL (env: .env locally, Modal secret in prod) wins over the legacy OPENROUTER_MODEL.
@@ -187,7 +192,9 @@ async def call_llm(prompt: str, system_prompt: str = "", max_tokens: int = 4000,
                 json=payload,
             )
             if response.status_code == 200:
-                return response.json()["choices"][0]["message"]["content"]
+                body = response.json()
+                record_usage(model, body.get("usage"))
+                return body["choices"][0]["message"]["content"]
 
             # Reason: retry only rate limits and server errors; other 4xx are caller bugs.
             retryable = response.status_code == 429 or response.status_code >= 500
@@ -595,6 +602,29 @@ STAT_VALUE_MAX_WORDS = 4
 CALLOUT_TYPES = frozenset({"info", "warning", "success", "error", "tip", "note"})
 
 
+def _figure_block(props: dict) -> A2UIComponent | None:
+    """A figureBlock carries a FigureSpec the app renders; a spec the app would drop (bad kind, < 2 labelled items) is skipped here."""
+    figure = props.get("spec")
+    if not isinstance(figure, dict):
+        logger.warning("[SKIP] figureBlock: spec is missing or not an object")
+        return None
+    if figure.get("kind") not in FIGURE_KINDS:
+        logger.warning(f"[SKIP] figureBlock: unknown kind {figure.get('kind')!r} (expected one of {sorted(FIGURE_KINDS)})")
+        return None
+    items = figure.get("items")
+    if not isinstance(items, list) or sum(isinstance(i, dict) and bool(_text(i.get("label"))) for i in items) < 2:
+        logger.warning("[SKIP] figureBlock: needs at least two items with a label")
+        return None
+    title = _first_text(figure, "title") or _text(props.get("title"))
+    if not title:
+        logger.warning("[SKIP] figureBlock: missing required title")
+        return None
+    out: dict = {"title": title, "spec": figure}
+    if caption := _text(props.get("caption")):
+        out["caption"] = caption
+    return generate_component("figureBlock", out)
+
+
 def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | None:
     """
     Build an A2UIComponent from a specification dictionary.
@@ -636,6 +666,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
         # Legacy a2ui.* PascalCase names (backwards compat)
         "bulletpoint": "bulletList",
         "linkcard": "linkPreview",
+        "figureblock": "figureBlock",
     }
 
     # Try to normalize type (handle various casing from LLM)
@@ -878,6 +909,9 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
                 "imageUrl": props.get("imageUrl") or props.get("avatar"),
                 "links": props.get("links", [])
             })
+
+        elif component_type == "figureBlock":
+            return _figure_block(props)
 
         else:
             # Unknown component type — skip rather than emit hardcoded fallback

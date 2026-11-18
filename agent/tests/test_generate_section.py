@@ -1,0 +1,194 @@
+"""POST /generate/section: build one section with stable ids, row groups and source references."""
+
+import asyncio
+import random
+import re
+from unittest.mock import patch
+
+import pytest
+from starlette.testclient import TestClient
+
+import llm_orchestrator
+from agent import DashboardState, run_direct_pipeline
+from generate_helpers import blk, doc_blocks, fake_llm, para
+from main import app
+from section_api import SectionRequest, SourceBlock, blocks_to_markdown, build_section
+
+ID_RE = re.compile(r"^s(\d+)-(\d+)$")
+GROUP_RE = re.compile(r"^s(\d+)-row-(\d+)$")
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setenv("JEV_DISABLED", "1")
+    monkeypatch.setattr(llm_orchestrator, "call_llm", fake_llm())
+    with patch("main.API_KEY", ""):
+        yield
+
+
+def _section_blocks(n: int) -> list[dict]:
+    return [blk(f"h{n}-2", "heading", f"Section {n}", 2), blk(f"p{n}a", "paragraph", para(n, 1)), blk(f"p{n}b", "paragraph", para(n, 2)), blk(f"p{n}c", "paragraph", para(n, 3))]
+
+
+def _post(body: dict):
+    return TestClient(app).post("/generate/section", json=body)
+
+
+def test_ids_and_row_groups_follow_the_section_number():
+    response = _post({"mode": "sections", "index": 3, "title": "Section 3", "source_blocks": _section_blocks(3)})
+    assert response.status_code == 200
+    components = response.json()["components"]
+    assert components
+    for k, c in enumerate(components, 1):
+        match = ID_RE.match(c["id"])
+        assert match and match.groups() == ("3", str(k))
+    groups = {c["layout"]["group"] for c in components if (c.get("layout") or {}).get("group")}
+    assert groups, "three similar cards must form a row"
+    assert all((m := GROUP_RE.match(g)) and m.group(1) == "3" for g in groups)
+
+
+def test_first_heading_block_becomes_the_heading_component_with_a_whole_block_source():
+    components = _post({"mode": "sections", "index": 1, "title": "", "source_blocks": _section_blocks(1)}).json()["components"]
+    heading = components[0]
+    assert heading["type"] == "heading" and heading["props"]["text"] == "Section 1" and heading["props"]["level"] == 2
+    assert heading["source"] == [{"block_id": "h1-2", "start": 0, "end": len("Section 1")}]
+
+
+def test_sections_mode_components_carry_source_references():
+    blocks = _section_blocks(2)
+    components = _post({"mode": "sections", "index": 2, "title": "Section 2", "source_blocks": blocks}).json()["components"]
+    texts = {b["id"]: b["text"] for b in blocks}
+    prose = [c for c in components if c["type"] == "calloutCard"]
+    assert prose
+    for c in prose:
+        (ref,) = c["source"]
+        assert c["props"]["content"] == texts[ref["block_id"]][ref["start"]:ref["end"]]
+
+
+def test_short_mode_components_carry_source_references():
+    blocks = [blk("t", "heading", "Short note", 1), blk("p1", "paragraph", para(1, 1)), blk("p2", "paragraph", para(1, 2))]
+    components = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
+    assert components
+    texts = {b["id"]: b["text"] for b in blocks}
+    for k, c in enumerate(components, 1):
+        assert c["id"] == f"s0-{k}"
+        (ref,) = c["source"]
+        assert c["props"]["content"] == texts[ref["block_id"]][ref["start"]:ref["end"]]
+
+
+def test_table_component_returns_a_block_level_reference():
+    table = "| Region | Revenue |\n| --- | --- |\n| North | 42 |\n| South | 17 |"
+    blocks = [blk("h", "heading", "Numbers", 2), blk("t", "dataTable", table), blk("p", "paragraph", para(1, 1))]
+    components = _post({"mode": "sections", "index": 1, "title": "Numbers", "source_blocks": blocks}).json()["components"]
+    (table_component,) = [c for c in components if c["type"] == "dataTable"]
+    assert table_component["source"] == [{"block_id": "t", "start": None, "end": None}]
+
+
+def test_figure_in_model_output_reaches_the_response():
+    figure = {
+        "component_type": "figureBlock", "zone": "content", "priority": "high",
+        "props": {"width_hint": "full", "title": "By region", "spec": {"kind": "bar", "title": "By region", "items": [{"label": "North", "value": 42}, {"label": "South", "value": 17}]}},
+    }
+    blocks = [blk("h", "heading", "Regions", 2), blk("p", "paragraph", "Sales by region: North 42, South 17.")]
+    with patch.object(llm_orchestrator, "call_llm", fake_llm(extra_specs=[figure])):
+        components = _post({"mode": "sections", "index": 1, "title": "Regions", "source_blocks": blocks}).json()["components"]
+    (fig,) = [c for c in components if c["type"] == "figureBlock"]
+    assert fig["props"]["spec"]["kind"] == "bar" and fig["id"].startswith("s1-")
+    assert fig["layout"]["width"] == "full"
+    assert fig["source"] == [{"block_id": "p", "start": None, "end": None}]
+
+
+def test_short_mode_matches_the_short_pipeline_apart_from_ids_groups_and_source():
+    blocks = [blk("t", "heading", "Short note", 1), blk("p1", "paragraph", para(1, 1)), blk("p2", "paragraph", para(1, 2))]
+    markdown = blocks_to_markdown([SourceBlock(**b) for b in blocks])
+    state = DashboardState(markdown_content=markdown)
+    asyncio.run(run_direct_pipeline(state))
+    direct = [{"type": c["type"], "props": c["props"], "zone": c.get("zone"), "width": (c.get("layout") or {}).get("width")} for c in state.components]
+    served = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
+    got = [{"type": c["type"], "props": c["props"], "zone": c.get("zone"), "width": (c.get("layout") or {}).get("width")} for c in served]
+    assert direct and got == direct
+
+
+def test_ids_and_groups_are_unique_across_sections_in_any_finish_order():
+    """Seeded random finish orders (delays differ per section): every id and group is unique across the response set."""
+    rng = random.Random(20260718)
+
+    async def trial(count: int) -> list[dict]:
+        delays = {n: rng.random() * 0.02 for n in range(count)}
+
+        async def slow_llm(prompt, *a, **k):
+            await asyncio.sleep(delays[int(re.search(r"Section (\d+)", prompt).group(1))])
+            return await fake_llm()(prompt, *a, **k)
+
+        with patch.object(llm_orchestrator, "call_llm", slow_llm):
+            order = list(range(count))
+            rng.shuffle(order)
+            results = await asyncio.gather(*[
+                build_section(SectionRequest(mode="sections", index=n, title=f"Section {n}", source_blocks=[SourceBlock(**b) for b in _section_blocks(n)]))
+                for n in order
+            ])
+        return [c for section in results for c in section]
+
+    for _ in range(12):
+        components = asyncio.run(trial(rng.randint(2, 8)))
+        ids = [c["id"] for c in components]
+        groups = {(c.get("layout") or {}).get("group") for c in components if (c.get("layout") or {}).get("group")}
+        assert len(ids) == len(set(ids))
+        assert all(ID_RE.match(i) for i in ids) and all(GROUP_RE.match(g) for g in groups)
+        # a group belongs to exactly one section
+        by_group: dict[str, set[str]] = {}
+        for c in components:
+            if g := (c.get("layout") or {}).get("group"):
+                by_group.setdefault(g, set()).add(c["id"].split("-")[0])
+        assert all(len(s) == 1 for s in by_group.values())
+
+
+def test_a_section_whose_build_raises_returns_5xx_and_is_retryable():
+    async def broken(*a, **k):
+        raise RuntimeError("model down")
+
+    with patch.object(llm_orchestrator, "call_llm", broken):
+        response = _post({"mode": "sections", "index": 1, "title": "S", "source_blocks": _section_blocks(1)})
+    assert response.status_code == 500
+    assert response.json()["retryable"] is True
+
+
+@pytest.mark.parametrize("body", [
+    {},
+    {"mode": "sections", "index": 1, "title": "S"},
+    {"mode": "sections", "index": 1, "title": "S", "source_blocks": []},
+    {"mode": "bogus", "index": 1, "title": "S", "source_blocks": [blk("a", "paragraph", "x")]},
+    {"mode": "sections", "index": -1, "title": "S", "source_blocks": [blk("a", "paragraph", "x")]},
+    {"mode": "sections", "index": "one", "title": "S", "source_blocks": [blk("a", "paragraph", "x")]},
+    {"mode": "sections", "index": 1, "title": "S", "source_blocks": [blk("a", "paragraph", "x"), blk("a", "paragraph", "y")]},
+])
+def test_malformed_request_returns_4xx_and_is_not_retryable(body):
+    response = _post(body)
+    assert response.status_code == 422
+    assert response.json()["retryable"] is False
+
+
+def test_invalid_json_returns_400():
+    response = TestClient(app).post("/generate/section", content=b"{", headers={"content-type": "application/json"})
+    assert response.status_code == 400
+
+
+def test_a_heading_only_section_needs_no_model_call():
+    async def boom(*a, **k):
+        raise AssertionError("no body, no model call")
+
+    with patch.object(llm_orchestrator, "call_llm", boom):
+        components = _post({"mode": "sections", "index": 4, "title": "", "source_blocks": [blk("h", "heading", "Only a heading", 2)]}).json()["components"]
+    assert [c["type"] for c in components] == ["heading"] and components[0]["id"] == "s4-1"
+
+
+def test_section_requires_the_api_key_when_one_is_set():
+    with patch("main.API_KEY", "secret"):
+        body = {"mode": "sections", "index": 1, "title": "S", "source_blocks": _section_blocks(1)}
+        assert TestClient(app).post("/generate/section", json=body).status_code == 401
+
+
+def test_api_generate_is_unchanged_by_the_new_routes():
+    """/api/generate still reads only markdown_content and ignores source_blocks."""
+    response = TestClient(app).post("/api/generate", json={"source_blocks": doc_blocks()})
+    assert response.status_code == 400 and "markdown_content" in response.json()["error"]
