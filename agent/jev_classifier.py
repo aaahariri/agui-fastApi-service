@@ -70,8 +70,9 @@ async def classify_document_type(markdown: str) -> tuple[str, float]:
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
             response = await client.post(JEV_URL, json=body, headers={"Authorization": f"Bearer {key}"})
         response.raise_for_status()
-        record_usage("jev", response.json().get("usage"))
-        answers = response.json()["answers"]
+        body = response.json()
+        record_usage("jev", body.get("usage") if isinstance(body, dict) else None)
+        answers = body["answers"]
         distributions = [answers[q]["probabilities"] for q in ("document_type", "document_type_reversed")]
         averaged = {t: sum(d.get(t, 0.0) for d in distributions) / len(distributions) for t in types}
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:

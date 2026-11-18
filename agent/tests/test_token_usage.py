@@ -98,3 +98,12 @@ def test_short_mode_counts_the_jev_classifier_call(caplog, monkeypatch):
     assert TestClient(app).post("/generate/section", json=_section_body(0, "short")).status_code == 200
     (line,) = _usage_lines(caplog)
     assert "model=jev,test/model-x" in line and "calls=3" in line and "prompt=250" in line and "completion=45" in line and "total=295" in line
+
+
+def test_jev_reply_that_is_not_an_object_falls_back_to_the_heuristic(caplog, monkeypatch):
+    monkeypatch.delenv("JEV_DISABLED", raising=False)
+    monkeypatch.setattr(_JevResponse, "json", lambda self: ["not", "an", "object"])
+    response = TestClient(app).post("/generate/section", json=_section_body(0, "short"))
+    assert response.status_code == 200 and response.json()["components"]
+    (line,) = _usage_lines(caplog)
+    assert "calls=3" in line and "usage_reported=2" in line and "prompt=200" in line and "model=jev,test/model-x" in line
