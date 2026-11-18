@@ -23,12 +23,28 @@ class _Response:
         return {"choices": [{"message": {"content": content}}], "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}}
 
 
+class _JevResponse:
+    status_code = 200
+
+    def raise_for_status(self) -> None: ...
+
+    def json(self) -> dict:
+        from jev_classifier import _document_types
+
+        top = next(iter(_document_types()))
+        probabilities = {top: 1.0}
+        answers = {q: {"probabilities": probabilities} for q in ("document_type", "document_type_reversed")}
+        return {"answers": answers, "usage": {"prompt_tokens": 50, "completion_tokens": 5, "total_tokens": 55}}
+
+
 class _Client:
     def __init__(self, *a, **k) -> None: ...
     async def __aenter__(self): return self
     async def __aexit__(self, *a): return False
 
     async def post(self, url, headers=None, json=None):
+        if url.endswith("/systemone"):
+            return _JevResponse()
         return _Response(json["messages"][-1]["content"])
 
 
@@ -75,3 +91,10 @@ def test_plan_request_logs_one_line_with_zero_calls(caplog):
 def test_a_rejected_request_still_logs_one_line(caplog):
     assert TestClient(app).post("/generate/section", json={"mode": "bogus"}).status_code == 422
     assert len(_usage_lines(caplog)) == 1
+
+
+def test_short_mode_counts_the_jev_classifier_call(caplog, monkeypatch):
+    monkeypatch.delenv("JEV_DISABLED", raising=False)
+    assert TestClient(app).post("/generate/section", json=_section_body(0, "short")).status_code == 200
+    (line,) = _usage_lines(caplog)
+    assert "model=jev,test/model-x" in line and "calls=3" in line and "prompt=250" in line and "completion=45" in line and "total=295" in line

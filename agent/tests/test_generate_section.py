@@ -168,6 +168,18 @@ def test_malformed_request_returns_4xx_and_is_not_retryable(body):
     assert response.json()["retryable"] is False
 
 
+def test_heading_block_without_level_returns_422():
+    response = _post({"mode": "sections", "index": 1, "title": "S", "source_blocks": [blk("h", "heading", "No level"), blk("p", "paragraph", "x")]})
+    assert response.status_code == 422
+    assert response.json()["retryable"] is False
+
+
+def test_oversize_body_returns_413_and_is_not_retryable():
+    response = TestClient(app).post("/generate/section", content=b" " * 1_000_001, headers={"content-type": "application/json"})
+    assert response.status_code == 413
+    assert response.json() == {"error": "Body too large", "retryable": False}
+
+
 def test_invalid_json_returns_400():
     response = TestClient(app).post("/generate/section", content=b"{", headers={"content-type": "application/json"})
     assert response.status_code == 400

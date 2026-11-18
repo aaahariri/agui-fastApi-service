@@ -27,12 +27,12 @@ from section_orchestrator import (
     InputTooLongError,
     _build_section,
 )
-from source_refs import SourceRef, component_refs
+from source_refs import component_refs
 from usage import log_usage, start_usage, stop_usage
 
 Mode = Literal["short", "sections"]
 _LIST_KINDS = frozenset({"bulletList", "orderedList", "taskList"})
-DEFAULT_HEADING_LEVEL = 2
+MAX_BODY_BYTES = 1_000_000
 
 
 class SourceBlock(BaseModel):
@@ -41,8 +41,14 @@ class SourceBlock(BaseModel):
     id: str = Field(min_length=1)
     kind: str = Field(min_length=1)
     text: str
-    # Reason: the plan needs the heading level; the caller sends it for kind "heading" (absent = level 2).
+    # Reason: the plan needs the heading level, so a heading block must carry it.
     level: int | None = Field(default=None, ge=1, le=6)
+
+    @model_validator(mode="after")
+    def _heading_has_level(self) -> "SourceBlock":
+        if self.kind == "heading" and self.level is None:
+            raise ValueError("heading blocks require level")
+        return self
 
 
 def _unique_ids(blocks: list[SourceBlock]) -> list[SourceBlock]:
@@ -79,7 +85,7 @@ class PlanResponse(BaseModel):
 def block_markdown(block: SourceBlock) -> str:
     """A block as markdown, so the existing pipelines read the same structure the old /api/generate got."""
     if block.kind == "heading":
-        return f"{'#' * (block.level or DEFAULT_HEADING_LEVEL)} {block.text}"
+        return f"{'#' * block.level} {block.text}"
     if block.kind in _LIST_KINDS:
         lines = [ln.strip() for ln in block.text.splitlines() if ln.strip()]
         return "\n".join(f"{n}. {ln}" if block.kind == "orderedList" else f"- {ln}" for n, ln in enumerate(lines, 1))
@@ -91,7 +97,7 @@ def blocks_to_markdown(blocks: list[SourceBlock]) -> str:
 
 
 def _starts_section(block: SourceBlock) -> bool:
-    return block.kind == "heading" and (block.level or DEFAULT_HEADING_LEVEL) == 2
+    return block.kind == "heading" and block.level == 2
 
 
 def plan_sections(blocks: list[SourceBlock]) -> PlanResponse:
@@ -144,7 +150,7 @@ async def _build_sections_mode(req: SectionRequest) -> list[A2UIComponent]:
     blocks = req.source_blocks
     lead = blocks[0] if blocks[0].kind == "heading" else None
     title = lead.text.strip() if lead else req.title.strip()
-    level = (lead.level or DEFAULT_HEADING_LEVEL) if lead else DEFAULT_HEADING_LEVEL
+    level = lead.level if lead else 2
     body = blocks_to_markdown(blocks[1:] if lead else blocks)
     if len(body) > MAX_INPUT_CHARS:
         raise InputTooLongError(f"Section is {len(body)} chars (limit {MAX_INPUT_CHARS}); split it into smaller sections.")
@@ -195,6 +201,9 @@ async def serve(request: Request, endpoint: str, model: type[M], run: Callable[[
     totals, token = start_usage()
     section: int | None = None
     try:
+        # Reason: cap the declared size before the body is read and parsed.
+        if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
+            return _error(413, "Body too large", False)
         try:
             raw = await request.json()
         except Exception:

@@ -146,7 +146,7 @@ Splits a document's source blocks into sections. No LLM is called. The caller th
 | `source_blocks[].id` | string | Yes | Block id, echoed back in `block_ids` |
 | `source_blocks[].kind` | string | Yes | Node kind: `paragraph`, `heading`, `bulletList`, `orderedList`, `taskList`, `dataTable`, `figureBlock`, ... |
 | `source_blocks[].text` | string | Yes | The normalised text of the block |
-| `source_blocks[].level` | integer 1-6 | No | Heading level for `kind: "heading"`; absent means 2 |
+| `source_blocks[].level` | integer 1-6 | Required for `kind: "heading"` | Heading level |
 
 ### Response (200)
 
@@ -174,7 +174,8 @@ Every error body is `{"error": "<message>", "retryable": bool}`; validation erro
 |--------|-------|-----------|
 | 400 | Malformed JSON | No |
 | 401 | Missing or wrong API key | No |
-| 422 | Invalid body (empty `source_blocks`, duplicate ids, bad level) or text over 120000 characters | No |
+| 413 | Request body over 1,000,000 bytes (by `Content-Length`) | No |
+| 422 | Invalid body (empty `source_blocks`, duplicate ids, bad level, heading block without `level`) or text over 120000 characters | No |
 
 ---
 
@@ -246,7 +247,8 @@ Same body shape as `/generate/plan`.
 |--------|-------|-----------|
 | 400 | Malformed JSON | No |
 | 401 | Missing or wrong API key | No |
-| 422 | Invalid body (unknown `mode`, negative `index`, empty or duplicate-id `source_blocks`) or text over 120000 characters | No |
+| 413 | Request body over 1,000,000 bytes (by `Content-Length`) | No |
+| 422 | Invalid body (unknown `mode`, negative `index`, empty or duplicate-id `source_blocks`, heading block without `level`) or text over 120000 characters | No |
 | 500 | The section failed (model or pipeline error) | Yes |
 
 ### Token usage
@@ -257,7 +259,7 @@ Every request to `/generate/plan` and `/generate/section` writes one log line wh
 [usage] endpoint=/generate/section section=1 model=anthropic/claude-sonnet-4.6 prompt=1200 completion=300 total=1500 calls=1 usage_reported=1
 ```
 
-`prompt`, `completion` and `total` sum every model call of the request (`/generate/plan` logs zeros and `calls=0`). `usage_reported` counts the calls whose provider returned token counts; the Codex backend (local only) returns none, and the Jev classifier call is not counted.
+`prompt`, `completion` and `total` sum every model call of the request (`/generate/plan` logs zeros and `calls=0`). `usage_reported` counts the calls whose provider returned token counts; the Codex backend (local only) returns none. The Jev classifier call counts as a call with model `jev`.
 
 ---
 

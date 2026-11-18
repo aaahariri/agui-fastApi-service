@@ -16,6 +16,8 @@ import re
 
 import httpx
 
+from usage import record_usage
+
 JEV_URL = "https://openrouter.ai/api/v1/systemone"
 DEFAULT_JEV_MODEL = "typesafe/jev-1.13"  # pinned version; override with JEV_MODEL
 DOC_TYPE_MIN_PROBABILITY = 0.5  # averaged top probability below this -> abstain
@@ -68,6 +70,7 @@ async def classify_document_type(markdown: str) -> tuple[str, float]:
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
             response = await client.post(JEV_URL, json=body, headers={"Authorization": f"Bearer {key}"})
         response.raise_for_status()
+        record_usage("jev", response.json().get("usage"))
         answers = response.json()["answers"]
         distributions = [answers[q]["probabilities"] for q in ("document_type", "document_type_reversed")]
         averaged = {t: sum(d.get(t, 0.0) for d in distributions) / len(distributions) for t in types}

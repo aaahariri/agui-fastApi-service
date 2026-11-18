@@ -110,6 +110,18 @@ def test_malformed_plan_request_is_422(body):
     assert response.json()["retryable"] is False
 
 
+def test_heading_block_without_level_is_422():
+    response = TestClient(app).post("/generate/plan", json={"source_blocks": [blk("h", "heading", "No level")]})
+    assert response.status_code == 422
+    assert response.json()["retryable"] is False
+
+
+def test_oversize_body_is_413_and_not_retryable():
+    response = TestClient(app).post("/generate/plan", content=b" " * 1_000_001, headers={"content-type": "application/json"})
+    assert response.status_code == 413
+    assert response.json() == {"error": "Body too large", "retryable": False}
+
+
 def test_invalid_json_is_400():
     response = TestClient(app).post("/generate/plan", content=b"nope", headers={"content-type": "application/json"})
     assert response.status_code == 400
