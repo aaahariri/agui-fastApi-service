@@ -7,11 +7,12 @@ components with section-scoped ids (`s{n}-{k}`), row groups (`s{n}-row-{r}`) and
 """
 
 import asyncio
+import json
 from functools import partial
 from typing import Awaitable, Callable, Literal, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 
 from a2ui_generator import A2UIComponent
@@ -201,12 +202,24 @@ async def serve(request: Request, endpoint: str, model: type[M], run: Callable[[
     totals, token = start_usage()
     section: int | None = None
     try:
-        # Reason: cap the declared size before the body is read and parsed.
-        if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
-            return _error(413, "Body too large", False)
+        # Reason: the declared size is a fast path only; the cap is enforced on the bytes actually read.
         try:
-            raw = await request.json()
-        except Exception:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            return _error(400, "Invalid Content-Length", False)
+        if declared > MAX_BODY_BYTES:
+            return _error(413, "Body too large", False)
+        buffered = bytearray()
+        try:
+            async for chunk in request.stream():
+                buffered += chunk
+                if len(buffered) > MAX_BODY_BYTES:
+                    return _error(413, "Body too large", False)
+        except ClientDisconnect:
+            return _error(400, "Request body not received", False)
+        try:
+            raw = json.loads(buffered)
+        except ValueError:
             return _error(400, "Invalid JSON body", False)
         try:
             req = model.model_validate(raw)

@@ -172,9 +172,9 @@ Every error body is `{"error": "<message>", "retryable": bool}`; validation erro
 
 | Status | Cause | Retryable |
 |--------|-------|-----------|
-| 400 | Malformed JSON | No |
+| 400 | Malformed JSON, or a non-numeric `Content-Length` | No |
 | 401 | Missing or wrong API key | No |
-| 413 | Request body over 1,000,000 bytes (by `Content-Length`) | No |
+| 413 | Request body over 1,000,000 bytes (counted as read, chunked bodies included) | No |
 | 422 | Invalid body (empty `source_blocks`, duplicate ids, bad level, heading block without `level`) or text over 120000 characters | No |
 
 ---
@@ -245,9 +245,9 @@ Same body shape as `/generate/plan`.
 
 | Status | Cause | Retryable |
 |--------|-------|-----------|
-| 400 | Malformed JSON | No |
+| 400 | Malformed JSON, or a non-numeric `Content-Length` | No |
 | 401 | Missing or wrong API key | No |
-| 413 | Request body over 1,000,000 bytes (by `Content-Length`) | No |
+| 413 | Request body over 1,000,000 bytes (counted as read, chunked bodies included) | No |
 | 422 | Invalid body (unknown `mode`, negative `index`, empty or duplicate-id `source_blocks`, heading block without `level`) or text over 120000 characters | No |
 | 500 | The section failed (model or pipeline error) | Yes |
 
