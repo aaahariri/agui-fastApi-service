@@ -887,7 +887,9 @@ def snap_near_copies(components: list[A2UIComponent], body: str) -> list[A2UICom
     return components
 
 
-_MD_HEADING_RE = re.compile(r"^[ \t]*(#{1,6})[ \t]+(.+?)[ \t]*$", re.M)
+# Reason: greedy `.*` with no trailing-whitespace group keeps the match linear (a lazy `.+?[ \t]*$` backtracks quadratically
+# on a line of spaces); the captured text is stripped by the caller.
+_MD_HEADING_RE = re.compile(r"^[ \t]*(#{1,6})[ \t]+(.*)$", re.M)
 
 # Cards whose text sits in positional cells: removing a cell would shift a table's columns.
 _POSITIONAL_TYPES = frozenset({"dataTable", "comparisonTable"})
@@ -1210,7 +1212,7 @@ async def _build_section(
     # Reason: a damaged copy of a source sentence snaps back to it first, so it is neither dropped as untraceable nor restored beside it.
     # Reason: headings inside the section (sub-headings; any heading inside a pseudo-chunk) are heading components, as in short
     # mode: the model sees them for context, every content pass runs on the text without them, and their copies are stripped in code.
-    inner = [(len(m.group(1)), m.group(2)) for m in _MD_HEADING_RE.finditer(body) if _fold(m.group(2))]
+    inner = [(len(m.group(1)), m.group(2).strip()) for m in _MD_HEADING_RE.finditer(body) if _fold(m.group(2))]
     prose = _MD_HEADING_RE.sub("", body) if inner else body
     built = place_partial_lines(prose, snap_to_source(drop_untraceable_components(snap_near_copies(built, prose), prose), prose))
     built = strip_heading_copies(built, [text for _, text in inner], prose)

@@ -122,3 +122,15 @@ def test_heading_inside_a_pseudo_chunk_is_a_heading_in_source_order():
 
 def test_section_prompt_does_not_tell_the_model_to_turn_headings_into_titles():
     assert "not a markdown heading" in SECTION_INSTRUCTIONS
+
+
+def test_heading_pattern_is_linear_on_a_long_line_of_spaces():
+    import time
+
+    from section_orchestrator import _MD_HEADING_RE
+
+    line = "# a" + " " * 20000 + "b" + " " * 20000 + "\n"
+    start = time.perf_counter()
+    found = [m.group(2) for m in _MD_HEADING_RE.finditer(line * 2)]
+    assert time.perf_counter() - start < 0.5
+    assert [f.strip() for f in found] == ["a" + " " * 20000 + "b"] * 2
