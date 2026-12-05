@@ -37,7 +37,7 @@ cd frontend && npm install && npm run dev
 
 - **Component types (backend)**: `agent/a2ui_generator.py` — `VALID_COMPONENT_TYPES` (line ~175) defines the canonical set; `generate_component` (line ~261) includes a legacy `a2ui.PascalCase` → camelCase map.
 - **Component renderers (frontend)**: `frontend/src/lib/a2ui-catalog.tsx` — React components keyed by type.
-- **Endpoints**: `agent/main.py` — `POST /` (AG-UI streaming), `POST /api/generate` (sync JSON), `GET /info`, `GET /health`.
+- **Endpoints**: `agent/main.py` — `POST /` (AG-UI streaming), `POST /api/generate` (sync JSON), `GET /info`, `GET /health`, plus `POST /generate/plan` and `POST /generate/section` (the block-based Convert endpoints used by PearlHQ, in `agent/section_api.py`; contract in `API.md`).
 - **LLM prompts**: `agent/prompts.py` — all prompt text lives here exclusively.
 - **Logging**: `agent/logger.py` → `agent/logs/agent.log`. Auto-reset on server start. DEBUG-level detail (skipped components, zone resolution) in the file; INFO+ on console.
 

@@ -1,6 +1,125 @@
 {
   "entries": [
     {
+      "date": "2026-12-05",
+      "type": "fix",
+      "severity": "low",
+      "commit": "aee0d25",
+      "title": "fix(convert): sub-heading pattern runs in linear time",
+      "description": "The markdown heading pattern used to find sub-headings in a section no longer backtracks on long input.",
+      "linear": [
+        "t_1d95b4ec"
+      ],
+      "files": [
+        "agent/section_orchestrator.py",
+        "agent/tests/test_section_subheadings.py"
+      ],
+      "status": "Done"
+    },
+    {
+      "date": "2026-12-05",
+      "type": "feat",
+      "severity": "medium",
+      "commit": "35c0d3d",
+      "title": "feat(convert): headings inside a long-report section are heading components (sections mode)",
+      "description": "Sub-headings, and any heading inside a pseudo-chunk, went to the model and came back as title-only headline cards or card titles, varying per run. Now, as in short mode: content passes run on the section text without heading lines, copies are stripped with strip_heading_copies, and each heading becomes a heading component placed by source position. The section prompt line about headings changed to say headings are shown separately.",
+      "linear": [
+        "t_1d95b4ec"
+      ],
+      "files": [
+        "agent/section_orchestrator.py: _build_section, SECTION_INSTRUCTIONS",
+        "agent/tests/test_section_subheadings.py"
+      ],
+      "status": "Done"
+    },
+    {
+      "date": "2026-12-05",
+      "type": "fix",
+      "severity": "low",
+      "commit": "67b1e23",
+      "title": "fix(convert): heading guard keeps tables, values and body lines; headings follow source order",
+      "description": "From the CTO review of c131990. Short mode orders cards by source whenever headings exist. strip_heading_copies skips dataTable and comparisonTable (positional cells) and value props, and ignores a heading that is also a body line. A blank heading emits no heading component.",
+      "linear": [
+        "t_1d95b4ec"
+      ],
+      "files": [
+        "agent/section_api.py",
+        "agent/section_orchestrator.py",
+        "agent/tests/test_source_headings.py"
+      ],
+      "status": "Done"
+    },
+    {
+      "date": "2026-12-05",
+      "type": "feat",
+      "severity": "medium",
+      "commit": "c131990",
+      "title": "feat(convert): source headings become heading components, never card text (short mode)",
+      "description": "Short mode sent headings to the model, which copied them into cards. Now enforced in code: strip_heading_copies removes any card text piece equal to a source heading once folded (case, punctuation, colon, Arabic diacritics) and drops cards left empty; with_source_headings adds each source heading as a heading component before the first card showing text from a later block.",
+      "linear": [
+        "t_1d95b4ec"
+      ],
+      "files": [
+        "agent/section_api.py: with_source_headings, _build_short_mode",
+        "agent/section_orchestrator.py: strip_heading_copies",
+        "agent/tests/test_source_headings.py"
+      ],
+      "status": "Done"
+    },
+    {
+      "date": "2026-12-05",
+      "type": "feat",
+      "severity": "medium",
+      "commit": "ea1d750",
+      "title": "feat(convert): real list kinds and nesting depth shape steps and sub-bullets",
+      "description": "SourceBlock takes an optional line_depths (one entry per line of text: 0 top level, 1+ nested, null continues the previous item); a length mismatch returns 422. Only top-level lines of an orderedList are numbered. Nested bullets land in the parent stepCard description, one per line, without markers. Zero-width characters are stripped from component props. snap_near_copies snaps model text within 2 edits (or differing only in diacritics) back to the exact source text.",
+      "linear": [
+        "t_bc776bde"
+      ],
+      "files": [
+        "agent/section_api.py: SourceBlock.line_depths, _list_markdown",
+        "agent/section_orchestrator.py: snap_near_copies",
+        "agent/llm_orchestrator.py: invisible character strip",
+        "agent/prompts.py",
+        "agent/source_refs.py",
+        "agent/tests/test_list_blocks.py, test_live_list_fixes.py, test_snap_near_copies.py"
+      ],
+      "status": "Done"
+    },
+    {
+      "date": "2026-12-05",
+      "type": "fix",
+      "severity": "low",
+      "commit": "bb7fef5",
+      "title": "fix(build): drop titles that echo their body and repeated cards in short mode",
+      "description": "A card title that repeats its own body text is dropped, and a card whose text is already inside another kept card is dropped, in short mode.",
+      "linear": [
+        "t_fa6a9df9"
+      ],
+      "files": [
+        "agent/llm_orchestrator.py"
+      ],
+      "status": "Done"
+    },
+    {
+      "date": "2026-12-05",
+      "type": "fix",
+      "severity": "medium",
+      "commit": "ac6dbd8",
+      "title": "fix(convert): numbered steps are no longer dropped; no source text is lost in short mode",
+      "description": "Numbered steps were dropped in short mode and some source text never reached a card. Short mode now keeps numbered steps and adds back every source sentence no card carries.",
+      "linear": [
+        "t_fa6a9df9"
+      ],
+      "files": [
+        "agent/llm_orchestrator.py",
+        "agent/prompts.py",
+        "agent/section_api.py",
+        "agent/section_orchestrator.py"
+      ],
+      "status": "Done"
+    },
+    {
       "date": "2026-06-02",
       "type": "fix",
       "severity": "medium",

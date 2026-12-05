@@ -1,6 +1,6 @@
 # Deploy /generate on Modal
 
-Code: `agent/modal_app.py` (wraps `main.app` unchanged). Not yet deployed.
+Code: `agent/modal_app.py` (wraps `main.app` unchanged). Deployed as Modal app `agui-generate`; last deploy 2026-12-05 (commit aee0d25).
 
 ## One-time setup (founder)
 1. `pip install modal` (or `uv tool install modal`), then `modal setup` (or `modal token new`) to authenticate.

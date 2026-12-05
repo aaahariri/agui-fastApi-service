@@ -10,7 +10,8 @@ This module keeps the LLM-driven visual components but makes coverage a
 property of the pipeline instead of a prompt hope:
 
 1. Split the markdown on `## ` headings.
-2. Emit a deterministic `heading` component per section (never LLM-dependent).
+2. Emit a deterministic `heading` component per section (never LLM-dependent). Sub-headings and headings inside a
+   pseudo-chunk are heading components too; card copies of any heading are removed by `strip_heading_copies`.
 3. Run the component-selection LLM per section (bounded concurrency) with a
    "represent every item" instruction.
 4. Deterministic coverage guard: uncovered source items that carry evidence

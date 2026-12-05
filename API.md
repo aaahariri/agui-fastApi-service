@@ -147,6 +147,9 @@ Splits a document's source blocks into sections. No LLM is called. The caller th
 | `source_blocks[].kind` | string | Yes | Node kind: `paragraph`, `heading`, `bulletList`, `orderedList`, `taskList`, `dataTable`, `figureBlock`, ... |
 | `source_blocks[].text` | string | Yes | The normalised text of the block |
 | `source_blocks[].level` | integer 1-6 | Required for `kind: "heading"` | Heading level |
+| `source_blocks[].line_depths` | array of integer >= 0 or null | No | List blocks only. One entry per `\n` line of `text`: 0 is top level, 1 or more is nested, null continues the previous item. Absent means every line is top level. The length must match the number of lines. |
+
+Only top-level lines of an `orderedList` are numbered as steps. Nested lines go into the step card's `description`, one per line, without a marker. A `bulletList` is never turned into steps.
 
 ### Response (200)
 
@@ -175,7 +178,7 @@ Every error body is `{"error": "<message>", "retryable": bool}`; validation erro
 | 400 | Malformed JSON, or a non-numeric `Content-Length` | No |
 | 401 | Missing or wrong API key | No |
 | 413 | Request body over 1,000,000 bytes (counted as read, chunked bodies included) | No |
-| 422 | Invalid body (empty `source_blocks`, duplicate ids, bad level, heading block without `level`) or text over 120000 characters | No |
+| 422 | Invalid body (empty `source_blocks`, duplicate ids, bad level, heading block without `level`, `line_depths` whose length differs from the number of lines in `text`) or text over 120000 characters | No |
 
 ---
 
@@ -204,7 +207,7 @@ Builds one section from the subset of source blocks the plan assigned to it.
 | `title` | string | No | Heading text when the first block is not a heading block (a first heading block wins) |
 | `source_blocks` | array (min 1) | Yes | The section's blocks, as in `/generate/plan` |
 
-In `sections` mode a heading block at the start of the section becomes a deterministic `heading` component (its level from the block); the remaining blocks go through the model. A section with only a heading makes no model call.
+A heading block is never shown as card text. It becomes a deterministic `heading` component with the block's level, and card text that only repeats a heading is removed in code. In `sections` mode the heading at the start of the section comes first, and sub-headings (and every heading inside a pseudo-section) are placed at their source position. In `short` mode each heading is placed before the first card that shows text from a later block, and cards follow source order when the section has headings. The model still sees the headings for context. A section with only a heading makes no model call.
 
 ### Response (200)
 
@@ -248,7 +251,7 @@ Same body shape as `/generate/plan`.
 | 400 | Malformed JSON, or a non-numeric `Content-Length` | No |
 | 401 | Missing or wrong API key | No |
 | 413 | Request body over 1,000,000 bytes (counted as read, chunked bodies included) | No |
-| 422 | Invalid body (unknown `mode`, negative `index`, empty or duplicate-id `source_blocks`, heading block without `level`) or text over 120000 characters | No |
+| 422 | Invalid body (unknown `mode`, negative `index`, empty or duplicate-id `source_blocks`, heading block without `level`, `line_depths` whose length differs from the number of lines in `text`) or text over 120000 characters | No |
 | 500 | The section failed (model or pipeline error) | Yes |
 
 ### Token usage
@@ -286,6 +289,8 @@ Shared output shape for `POST /` and `POST /api/generate`.
 Types use camelCase naming (16 canonical types):
 
 `tldr`, `keyTakeaways`, `statCard`, `metricRow`, `dataTable`, `headlineCard`, `calloutCard`, `quoteCard`, `bulletList`, `codeBlock`, `stepCard`, `comparisonTable`, `vsCard`, `linkPreview`, `profileCard`, `figureBlock`
+
+`/generate/section` also returns `heading` components (`props: {text, level}`) for the source headings.
 
 `figureBlock` carries a figure spec (`props.spec` with `kind` one of `bar`, `line`, `flow`, `funnel`, and `items`); the app draws it. A spec with another kind, fewer than two labelled items or no title is dropped.
 
