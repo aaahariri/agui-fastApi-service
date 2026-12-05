@@ -551,10 +551,14 @@ def _step_entry(item) -> dict:
     return {"title": text} if text else {}
 
 
+_NESTED_DASH_RE = re.compile(r"^[-*\u2022]\s+")
+
+
 def _split_numbered_text(value: str, numbered_only: bool = False) -> tuple[str, list[dict]]:
     """
     (text before the first marker, the steps) of a text with at least 2 marked lines; ("", []) otherwise. Numbered
-    markers win: when 2+ lines are numbered, dash lines are part of the step above. An unmarked line continues the step above it.
+    markers win: when 2+ lines are numbered, dash lines under a step are that step's nested items (its `description`, one
+    per line, marker removed). An unmarked line continues the step above it.
     """
     lines = [ln.strip() for ln in value.splitlines() if ln.strip()]
     if sum(bool(_STEP_NUMBER_RE.match(ln)) for ln in lines) >= 2:
@@ -564,15 +568,19 @@ def _split_numbered_text(value: str, numbered_only: bool = False) -> tuple[str, 
     else:
         return "", []
     preface: list[str] = []
-    steps: list[str] = []
+    steps: list[dict] = []
     for ln in lines:
         if marker.match(ln):
-            steps.append(_strip_marker(ln, marker))
+            steps.append({"title": _strip_marker(ln, marker)})
+        elif steps and marker is _STEP_NUMBER_RE and _NESTED_DASH_RE.match(ln):
+            # Reason: a nested bullet belongs to its parent step, never to the step title and never to a step of its own.
+            nested = _NESTED_DASH_RE.sub("", ln, count=1)
+            steps[-1]["description"] = f"{steps[-1]['description']}\n{nested}" if "description" in steps[-1] else nested
         elif steps:
-            steps[-1] = f"{steps[-1]} {ln}"
+            steps[-1]["title"] = f"{steps[-1]['title']} {ln}"
         else:
             preface.append(ln)
-    return " ".join(preface), [{"title": t} for t in steps if t]
+    return " ".join(preface), [s for s in steps if s["title"]]
 
 
 def _split_steps(props: dict) -> tuple[list[dict], dict]:
@@ -779,6 +787,27 @@ def _figure_block(props: dict) -> A2UIComponent | None:
     return generate_component("figureBlock", out)
 
 
+# Reason: the model sometimes puts zero-width space / word joiner / BOM inside a word; they make a copied sentence differ from
+# its source (the repeat and coverage checks fold them into spaces). U+200C / U+200D are real letters-joiners in Arabic and Persian: kept.
+_INVISIBLE_RE = re.compile("[\u200b\u2060\ufeff]")
+
+
+def _strip_invisible(value):
+    """The value with U+200B, U+2060 and U+FEFF removed from every string in it (lists and dicts included)."""
+    if isinstance(value, str):
+        return _INVISIBLE_RE.sub("", value)
+    if isinstance(value, list):
+        return [_strip_invisible(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _strip_invisible(v) for k, v in value.items()}
+    return value
+
+
+def _plain_item_lines(text: str) -> str:
+    """Nested items as plain lines (the web shows a step description as plain text): no indentation, no bullet marker, no empty line."""
+    return "\n".join(_NESTED_DASH_RE.sub("", ln.strip(), count=1) for ln in text.splitlines() if ln.strip())
+
+
 def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | None:
     """
     Build an A2UIComponent from a specification dictionary.
@@ -794,6 +823,8 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
     props = spec.get("props")
     if not isinstance(props, dict):
         props = {}
+    # Reason: the one place every model-built component passes (short and sections mode), so every string prop is cleaned once.
+    props = _strip_invisible(props)
 
     # Normalize component type - strip whitespace
     component_type = component_type.strip()
@@ -1002,7 +1033,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
 
         elif component_type == "stepCard":
             title = _text(props.get("title"))
-            body = _first_text(props, "description", "content", "text", "body", "summary")
+            body = _plain_item_lines(_first_text(props, "description", "content", "text", "body", "summary"))
             extra = _first_text(props, "detail", "details", "additional_content")
             description = " ".join(t for t in (body, extra) if t)
             if not title and not description:

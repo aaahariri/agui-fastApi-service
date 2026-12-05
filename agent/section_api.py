@@ -9,7 +9,7 @@ components with section-scoped ids (`s{n}-{k}`), row groups (`s{n}-row-{r}`) and
 import asyncio
 import json
 from functools import partial
-from typing import Awaitable, Callable, Literal, TypeVar
+from typing import Annotated, Awaitable, Callable, Literal, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.requests import ClientDisconnect, Request
@@ -31,6 +31,7 @@ from section_orchestrator import (
     drop_empty_components,
     drop_repeated_prose,
     order_by_source,
+    snap_near_copies,
 )
 from source_refs import component_refs
 from usage import log_usage, start_usage, stop_usage
@@ -48,11 +49,20 @@ class SourceBlock(BaseModel):
     text: str
     # Reason: the plan needs the heading level, so a heading block must carry it.
     level: int | None = Field(default=None, ge=1, le=6)
+    # Reason: a list block's text is one item per "\n"-separated line; line_depths has one entry per line:
+    # 0 = top-level item, 1+ = nested, None = the line continues the previous item. Absent = every line is depth 0.
+    line_depths: list[Annotated[int, Field(ge=0)] | None] | None = None
 
     @model_validator(mode="after")
     def _heading_has_level(self) -> "SourceBlock":
         if self.kind == "heading" and self.level is None:
             raise ValueError("heading blocks require level")
+        return self
+
+    @model_validator(mode="after")
+    def _depths_match_lines(self) -> "SourceBlock":
+        if self.line_depths is not None and len(self.line_depths) != len(self.text.split("\n")):
+            raise ValueError("line_depths must have one entry per line of text")
         return self
 
 
@@ -87,13 +97,39 @@ class PlanResponse(BaseModel):
     sections: list[PlannedSection]
 
 
+def _list_markdown(block: SourceBlock) -> str:
+    """
+    A list block as markdown. Only depth-0 lines of an orderedList are numbered; nested lines are indented "- " bullets
+    (two spaces per depth); a continuation line (depth None) joins the previous item so it is never counted as an item.
+    """
+    lines = block.text.split("\n")
+    depths = block.line_depths or [0] * len(lines)
+    out: list[str] = []
+    number = 0
+    for line, depth in zip(lines, depths):
+        text = line.strip()
+        if not text:
+            continue
+        # Reason: a continuation on one line keeps the item whole for the item/coverage regexes (an indented line would be its own item).
+        if depth is None and out:
+            out[-1] = f"{out[-1]} {text}"
+            continue
+        depth = depth or 0
+        if depth == 0 and block.kind == "orderedList":
+            number += 1
+            marker = f"{number}."
+        else:
+            marker = "-"
+        out.append(f"{'  ' * depth}{marker} {text}")
+    return "\n".join(out)
+
+
 def block_markdown(block: SourceBlock) -> str:
     """A block as markdown, so the existing pipelines read the same structure the old /api/generate got."""
     if block.kind == "heading":
         return f"{'#' * block.level} {block.text}"
     if block.kind in _LIST_KINDS:
-        lines = [ln.strip() for ln in block.text.splitlines() if ln.strip()]
-        return "\n".join(f"{n}. {ln}" if block.kind == "orderedList" else f"- {ln}" for n, ln in enumerate(lines, 1))
+        return _list_markdown(block)
     return block.text
 
 
@@ -182,6 +218,8 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     # Reason: the short pipeline condenses and can lose a spec it cannot build; the same coverage guard as sections mode
     # appends every source sentence no card carries (headings are rendered by the app, not guarded) and puts it in source order.
     body = blocks_to_markdown([b for b in req.source_blocks if b.kind != "heading"])
+    # Reason: a model copy with a typo (a stray letter in an Arabic word) snaps to its source sentence before coverage, as in sections mode.
+    built = snap_near_copies(built, body)
     gap = coverage_components(body, built)
     # Reason: the model can also show one sentence in two cards (a tldr and a headline title), with or without a gap:
     # a card whose every text piece is inside another kept card is dropped, as in sections mode. Order changes only when text was added.

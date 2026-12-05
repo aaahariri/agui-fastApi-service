@@ -318,11 +318,11 @@ def test_text_after_the_list_in_a_detail_field_follows_the_steps():
     assert built[-1].type.endswith("alloutCard") and "Budget is 20k." in shown(built[-1:])
 
 
-def test_dash_lines_between_numbered_steps_continue_the_step_above():
+def test_dash_lines_between_numbered_steps_are_the_description_of_the_step_above():
     text = f"1. {STEPS[0]}\n- buy cups\n- buy milk\n2. {STEPS[1]}"
     built = build_all(step_spec(text=text), source=text)
     assert step_texts(built)[1] == (2, STEPS[1]) and len(built) == 2
-    assert "buy cups" in built[0].props["title"] and "buy milk" in built[0].props["title"]
+    assert built[0].props["title"] == STEPS[0] and built[0].props["description"] == "buy cups\nbuy milk"
 
 
 def test_robustness_titled_step_card_with_a_numbered_description_splits_and_keeps_the_title():

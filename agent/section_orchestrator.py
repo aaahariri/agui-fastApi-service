@@ -54,7 +54,7 @@ Read the section top to bottom. Every line goes into exactly one component, in s
 - A figure with its label (a number, percentage, currency amount, count) -> statCard: `value` = the figure as written, `label` = the words that describe it, `title` = the label line above it when there is one.
 - A key judgement, verdict, warning or recommendation sentence -> calloutCard: the sentence goes in `content`, the label line directly above it goes in `title`.
 - 3 to 5 short parallel items (a list of strengths, risks, criteria, recommendations; also ranked lists and numbered findings) -> keyTakeaways: one source item per entry in `items`, the label line above as `title`.
-- A numbered list of steps or actions -> stepCard, one per step (any number in a row; not for ranked lists or findings; unnumbered action items or to-dos are not steps). Quotes with a named author -> quoteCard. A table -> dataTable.
+- A numbered list of steps or actions -> stepCard, one per step (any number in a row; not for ranked lists or findings; unnumbered action items or to-dos are not steps; a `-` bullet list is never steps). Nested `-` lines under a numbered step go in that step's `description`, one per line, never in a stepCard of their own. Quotes with a named author -> quoteCard. A table -> dataTable.
 - A label line followed by text becomes the `title` of the card that holds that text. Give sibling cards of one group the same shape: all titled or all untitled.
 - A paragraph of explanation -> a calloutCard or tldr holding the paragraph; a list that fits no card above -> bulletList (text unchanged).
 - Use the card type that fits each piece: numbers -> statCard, steps -> stepCard, short parallel items -> keyTakeaways, a key judgement -> calloutCard; avoid using one type for everything.
@@ -822,6 +822,71 @@ def snap_to_source(components: list[A2UIComponent], body: str) -> list[A2UICompo
     return components
 
 
+# A model copy with at most this many character edits (insert / delete / substitute, on the folded text) is a damaged copy of a
+# source sentence, not a rewording. An absolute cap, not a ratio: a ratio would allow more damage in a longer sentence.
+MAX_COPY_EDITS = 2
+MIN_SNAP_CHARS = 20  # shorter pieces are labels / values: one edit changes their meaning, they never snap
+
+
+def _edit_distance_within(a: str, b: str, limit: int) -> int | None:
+    """Levenshtein distance of a and b when it is <= limit, else None (banded DP, stops once the whole band is over the limit)."""
+    if abs(len(a) - len(b)) > limit:
+        return None
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        low, high = max(1, i - limit), min(len(b), i + limit)
+        current = [limit + 1] * (len(b) + 1)
+        current[0] = i if i <= limit else limit + 1
+        for j in range(low, high + 1):
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != b[j - 1]))
+        if min(current[low - 1:high + 1]) > limit:
+            return None
+        previous = current
+    return previous[len(b)] if previous[len(b)] <= limit else None
+
+
+def snap_near_copies(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
+    """
+    The service copies the source word for word, so a model text that is NOT in the source but is within MAX_COPY_EDITS
+    character edits of exactly one source sentence / run of sentences / item is that source text with a typo (a stray Latin
+    letter in an Arabic word, a dropped letter, a digit). It is replaced by the source text itself, so the repeat and coverage
+    passes see the same text and the damaged copy is never shown next to a restored original. Source is the truth: a one-digit
+    change snaps back too. Verbatim texts, pieces under MIN_SNAP_CHARS, texts further away (condensed, reworded) and texts equally
+    near two different source texts are left as they are. A multi-line text snaps line by line. A text that equals a source unit only
+    after folding (diacritics added or dropped, punctuation) and is not in the raw source also snaps to the exact source text.
+    """
+    units = _source_units(body)
+    haystack = _source_haystack(body)
+    raw = _norm(body)
+
+    def resolve(text: str, label: bool) -> str:
+        key = _fold(text)
+        if len(text.strip()) < MIN_SNAP_CHARS or len(key) < MIN_SNAP_CHARS:
+            return text
+        if _contains(haystack, key):
+            # Reason: the folded match ignores diacritics, so a vowel mark the author never wrote (or one the model dropped) still
+            # "matches"; a text that is not in the raw source but equals one source unit once folded is that unit, restored exactly.
+            exact = None if _norm(text) in raw else units.get(key)
+            return text if exact is None else (strip_label_colon(exact) if label else exact)
+        near = {exact for unit, exact in units.items() if _edit_distance_within(key, unit, MAX_COPY_EDITS) is not None}
+        return (strip_label_colon(next(iter(near))) if label else next(iter(near))) if len(near) == 1 else text
+
+    def snap(value: Any, label: bool) -> Any:
+        if isinstance(value, str):
+            return "\n".join(resolve(line, label) for line in value.split("\n")) if "\n" in value else resolve(value, label)
+        if isinstance(value, list):
+            return [snap(v, label) for v in value]
+        if isinstance(value, dict):
+            return {k: (v if k in _RAW_PROP_KEYS or k in _HIDDEN_PROP_KEYS else snap(v, label)) for k, v in value.items()}
+        return value
+
+    for component in components:
+        for f in _TRACE_FIELDS.get(component.type, ()):
+            if f in component.props:
+                component.props = {**component.props, f: snap(component.props[f], f in _LABEL_KEYS.get(component.type, frozenset()))}
+    return components
+
+
 def _covering_index(text: str, component_leaves: list[list[str]]) -> int | None:
     """Index of the first component whose text holds `text` (folded, whole words); None when none does."""
     key = _fold(text)
@@ -1088,7 +1153,8 @@ async def _build_section(
     # Reason: coverage runs on the built components; the repeat/blank pass then runs over everything
     # (LLM output + gap-fill) so a paragraph split across components and gap-filled whole shows once.
     # Reason: paraphrased LLM text is dropped BEFORE coverage so gap-fill restores the verbatim source.
-    built = place_partial_lines(body, snap_to_source(drop_untraceable_components(built, body), body))
+    # Reason: a damaged copy of a source sentence snaps back to it first, so it is neither dropped as untraceable nor restored beside it.
+    built = place_partial_lines(body, snap_to_source(drop_untraceable_components(snap_near_copies(built, body), body), body))
     body_components = drop_repeated_prose(drop_empty_components([*built, *coverage_components(body, built)]))
     # Reason: the repeat pass can leave a label card behind the body it labels.
     body_components = place_labels_before_bodies(body_components, body)

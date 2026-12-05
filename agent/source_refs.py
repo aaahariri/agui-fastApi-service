@@ -2,8 +2,8 @@
 Source references: which source block a built component came from.
 
 The service copies text word for word, so a component's text is found in the request's block texts
-(whitespace aside). A paragraph or heading match is reported as UTF-16 offsets into the block text the
-request carried. A table, a figure, a text that sits in a list/other block, or a text found more than
+(whitespace aside). A paragraph, heading or list match is reported as UTF-16 offsets into the block text the
+request carried. A table, a figure, a text that sits in another block kind, or a text found more than
 once in one block gets a block-level reference (offsets null). A text found in several blocks is
 ambiguous and contributes no reference.
 """
@@ -19,7 +19,7 @@ from section_orchestrator import _key, _leaf_strings
 if TYPE_CHECKING:
     from section_api import SourceBlock
 
-OFFSET_KINDS = frozenset({"paragraph", "heading"})
+OFFSET_KINDS = frozenset({"paragraph", "heading", "orderedList", "bulletList"})
 BLOCK_LEVEL_TYPES = frozenset({"dataTable", "comparisonTable", "figureBlock"})
 MIN_LEAF_CHARS = 2
 

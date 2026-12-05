@@ -48,9 +48,16 @@ def test_sentence_repeated_inside_one_block_gets_a_block_level_reference():
     assert component_refs(_callout("Same sentence appears here."), blocks) == [SourceRef(block_id="a", start=None, end=None)]
 
 
-def test_text_found_in_a_list_block_is_block_level():
+def test_text_found_in_a_list_block_maps_to_its_offsets():
     blocks = _blocks(blk("l", "bulletList", "first item of the list\nsecond item of the list"))
-    assert component_refs(_callout("second item of the list"), blocks) == [SourceRef(block_id="l")]
+    assert component_refs(_callout("second item of the list"), blocks) == [SourceRef(block_id="l", start=23, end=46)]
+
+
+def test_list_offsets_stay_correct_with_nested_and_continuation_lines():
+    text = "Sign the lease\nbefore March 15\nOrder machines\ngrinder burr\nHire baristas"
+    blocks = _blocks({**blk("l", "orderedList", text), "line_depths": [0, None, 0, 1, 0]})
+    assert component_refs(_callout("Sign the lease before March 15"), blocks) == [SourceRef(block_id="l", start=0, end=30)]
+    assert component_refs(_callout("grinder burr"), blocks) == [SourceRef(block_id="l", start=text.index("grinder burr"), end=text.index("grinder burr") + 12)]
 
 
 def test_card_built_from_two_paragraphs_references_both_in_source_order():

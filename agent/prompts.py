@@ -314,7 +314,8 @@ One stepCard per step, in source order (a numbered list of steps or actions with
 `title` = the step's own text copied word for word (without its "1." marker),
 `description` = only extra detail the document gives for that step (omit it otherwise).
 Do not put several steps into one stepCard and do not use a `steps` array.
-Unnumbered action items, tasks and to-dos (who does what) are not steps: they imply no order, so use bulletList or keyTakeaways for them.
+Indented nested `-` lines under a numbered step belong to that step: put them in its `description`, one per line, word for word; a nested line is never its own stepCard.
+Unnumbered action items, tasks and to-dos (who does what) are not steps: a `-` bullet list is never steps, even when it reads like actions; use bulletList or keyTakeaways for them.
 
 ### figureBlock Props (STRICT SCHEMA)
 
