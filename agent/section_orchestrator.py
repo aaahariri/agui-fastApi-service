@@ -55,7 +55,7 @@ Read the section top to bottom. Every line goes into exactly one component, in s
 - A key judgement, verdict, warning or recommendation sentence -> calloutCard: the sentence goes in `content`, the label line directly above it goes in `title`.
 - 3 to 5 short parallel items (a list of strengths, risks, criteria, recommendations; also ranked lists and numbered findings) -> keyTakeaways: one source item per entry in `items`, the label line above as `title`.
 - A numbered list of steps or actions -> stepCard, one per step (any number in a row; not for ranked lists or findings; unnumbered action items or to-dos are not steps; a `-` bullet list is never steps). Nested `-` lines under a numbered step go in that step's `description`, one per line, never in a stepCard of their own. Quotes with a named author -> quoteCard. A table -> dataTable.
-- A label line followed by text becomes the `title` of the card that holds that text. Give sibling cards of one group the same shape: all titled or all untitled.
+- Markdown headings (`#`, `##`, `###` lines) are shown separately: do not copy them into any card. A short label line (not a markdown heading) followed by text becomes the `title` of the card that holds that text. Give sibling cards of one group the same shape: all titled or all untitled.
 - A paragraph of explanation -> a calloutCard or tldr holding the paragraph; a list that fits no card above -> bulletList (text unchanged).
 - Use the card type that fits each piece: numbers -> statCard, steps -> stepCard, short parallel items -> keyTakeaways, a key judgement -> calloutCard; avoid using one type for everything.
 - Choose each card by its text; variety follows from the content, so do not pick a type to reach a count.
@@ -887,6 +887,8 @@ def snap_near_copies(components: list[A2UIComponent], body: str) -> list[A2UICom
     return components
 
 
+_MD_HEADING_RE = re.compile(r"^[ \t]*(#{1,6})[ \t]+(.+?)[ \t]*$", re.M)
+
 # Cards whose text sits in positional cells: removing a cell would shift a table's columns.
 _POSITIONAL_TYPES = frozenset({"dataTable", "comparisonTable"})
 
@@ -1100,6 +1102,7 @@ def order_by_source(components: list[A2UIComponent], body: str) -> list[A2UIComp
     keys = _source_sentence_keys(body)
     ranked: list[tuple[int, int, A2UIComponent, int]] = []  # (position, tie-break, component, origin)
     last = -1
+    placed_headings: set[int] = set()
     for origin, component in enumerate(components):
         items = component.props.get("items")
         if component.type == "bulletList" and isinstance(items, list) and len(items) > 1:
@@ -1112,7 +1115,12 @@ def order_by_source(components: list[A2UIComponent], body: str) -> list[A2UIComp
         for piece in pieces:
             position = _sort_key(_component_positions(piece, keys), keys)
             if piece.type == "heading":
-                position = -1
+                # Reason: a heading whose line is in the body (a sub-heading) sits at that line; the section heading is not in it and goes first.
+                key = _fold(str(piece.props.get("text", "")))
+                at = next((n for n, k in enumerate(keys) if k == key and n not in placed_headings), None)
+                position = -1 if at is None else at
+                if at is not None:
+                    placed_headings.add(at)
             elif position is None:
                 position = last
             else:
@@ -1200,16 +1208,26 @@ async def _build_section(
     # (LLM output + gap-fill) so a paragraph split across components and gap-filled whole shows once.
     # Reason: paraphrased LLM text is dropped BEFORE coverage so gap-fill restores the verbatim source.
     # Reason: a damaged copy of a source sentence snaps back to it first, so it is neither dropped as untraceable nor restored beside it.
-    built = place_partial_lines(body, snap_to_source(drop_untraceable_components(snap_near_copies(built, body), body), body))
-    body_components = drop_repeated_prose(drop_empty_components([*built, *coverage_components(body, built)]))
+    # Reason: headings inside the section (sub-headings; any heading inside a pseudo-chunk) are heading components, as in short
+    # mode: the model sees them for context, every content pass runs on the text without them, and their copies are stripped in code.
+    inner = [(len(m.group(1)), m.group(2)) for m in _MD_HEADING_RE.finditer(body) if _fold(m.group(2))]
+    prose = _MD_HEADING_RE.sub("", body) if inner else body
+    built = place_partial_lines(prose, snap_to_source(drop_untraceable_components(snap_near_copies(built, prose), prose), prose))
+    built = strip_heading_copies(built, [text for _, text in inner], prose)
+    body_components = drop_repeated_prose(drop_empty_components([*built, *coverage_components(prose, built)]))
     # Reason: the repeat pass can leave a label card behind the body it labels.
-    body_components = place_labels_before_bodies(body_components, body)
+    body_components = place_labels_before_bodies(body_components, prose)
     # Reason: after the repeat pass, because it can move a survivor next to the cards that echo it.
     body_components = drop_steps_echoed_by_lists(body_components)
-    ordered = order_by_source(drop_duplicate_components([*heading, *body_components]), body)
+    subheadings = [
+        A2UIComponent(type="heading", id=f"subheading-{n}", props={"text": strip_label_colon(text.strip()), "level": level}, zone="content")
+        for n, (level, text) in enumerate(inner)
+    ]
+    # Reason: ordered on the full body, where each sub-heading line has its source position.
+    ordered = order_by_source(drop_duplicate_components([*heading, *subheadings, *body_components]), body)
     if late := order_violations(body, ordered):
         logger.warning(f"[ORDER] section {section_id}: {len(late)} sentence(s) still out of source order")
-    return group_short_rows(dedupe_repeated_titles(ordered, body), section_id)
+    return group_short_rows(dedupe_repeated_titles(ordered, prose), section_id)
 
 
 def _opening(preamble: str) -> list[A2UIComponent]:
