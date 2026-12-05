@@ -131,3 +131,36 @@ def test_strip_removes_whole_field_list_item_and_single_line_copies_only():
 def test_strip_with_no_headings_changes_nothing():
     cards = [A2UIComponent(type="calloutCard", id="c", props={"title": "Launch plan", "content": INTRO})]
     assert strip_heading_copies(cards, []) == cards
+
+
+# --- review fixes: order, tables, legitimate text equal to a heading, blank headings ----------------------
+
+def test_headings_stay_in_place_when_the_model_puts_a_late_card_first_and_coverage_adds_nothing():
+    specs = [
+        {"component_type": "keyTakeaways", "zone": "hero", "props": {"title": "", "items": TODOS}},
+        {"component_type": "tldr", "zone": "content", "props": {"summary": INTRO}},
+        *[{"component_type": "stepCard", "zone": "content", "props": {"title": s, "description": ""}} for s in STEPS],
+    ]
+    components = _convert(specs, _blocks())
+    order = [c["props"]["text"] if c["type"] == "heading" else c["type"] for c in components]
+    assert order == ["tldr", "Launch plan", "stepCard", "stepCard", "stepCard", "Opening checklist", "keyTakeaways"]
+
+
+def test_table_cells_equal_to_a_heading_are_kept_in_place():
+    table = A2UIComponent(type="dataTable", id="t", props={"headers": ["Plan", "Pricing"], "rows": [["Basic", "Pricing"], ["Pro", "99"]]})
+    out = strip_heading_copies([table], ["Pricing"])
+    assert out[0].props == {"headers": ["Plan", "Pricing"], "rows": [["Basic", "Pricing"], ["Pro", "99"]]}
+
+
+def test_text_that_is_also_a_body_line_or_a_value_is_not_stripped():
+    stat = A2UIComponent(type="statCard", id="s", props={"title": "Year", "value": "2025", "label": "launch year"})
+    items = A2UIComponent(type="keyTakeaways", id="k", props={"title": "", "items": ["Launch plan", "Order cups and lids."]})
+    out = strip_heading_copies([stat, items], ["2025", "Launch plan"], body="Launch plan\n\nOrder cups and lids.")
+    assert out[0].props["value"] == "2025"
+    assert out[1].props["items"] == ["Launch plan", "Order cups and lids."]  # "Launch plan" is also a body line
+
+
+def test_blank_heading_emits_no_heading_component():
+    blocks = [blk("h0", "heading", "  ", level=2), blk("p1", "paragraph", INTRO)]
+    components = _convert([{"component_type": "tldr", "zone": "content", "props": {"summary": INTRO}}], blocks)
+    assert [c["type"] for c in components] == ["tldr"]

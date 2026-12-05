@@ -887,14 +887,19 @@ def snap_near_copies(components: list[A2UIComponent], body: str) -> list[A2UICom
     return components
 
 
-def strip_heading_copies(components: list[A2UIComponent], headings: list[str]) -> list[A2UIComponent]:
+# Cards whose text sits in positional cells: removing a cell would shift a table's columns.
+_POSITIONAL_TYPES = frozenset({"dataTable", "comparisonTable"})
+
+
+def strip_heading_copies(components: list[A2UIComponent], headings: list[str], body: str = "") -> list[A2UIComponent]:
     """
     A source heading is shown as its own heading component, never as card text. Any visible text piece of a card (a whole
     field, a list item, or one line of a multi-line field) that equals a source heading once folded (case, punctuation, a
     trailing colon, Arabic diacritics) is removed; a card left with no visible text is dropped. Sentences that merely mention
-    the heading stay. Heading components are never touched. Enforced in code, so it does not depend on the model.
+    the heading stay. Heading components, tables and figure values (statCard value) are never touched, and a heading that is
+    also a line of the body text is not a heading copy. Enforced in code, so it does not depend on the model.
     """
-    keys = {k for h in headings if (k := _fold(h))}
+    keys = {k for h in headings if (k := _fold(h))} - set(_source_units(body))
     if not keys:
         return components
 
@@ -910,12 +915,12 @@ def strip_heading_copies(components: list[A2UIComponent], headings: list[str]) -
             kept = [strip(v) for v in value]
             return [v for v in kept if any(s.strip() for s in _leaf_strings(v)) or not _leaf_strings(v)]
         if isinstance(value, dict):
-            return {k: (v if k in _RAW_PROP_KEYS or k in _HIDDEN_PROP_KEYS else strip(v)) for k, v in value.items()}
+            return {k: (v if k in _RAW_PROP_KEYS or k in _HIDDEN_PROP_KEYS or k in _VALUE_PROP_KEYS else strip(v)) for k, v in value.items()}
         return value
 
     out: list[A2UIComponent] = []
     for component in components:
-        if component.type == "heading":
+        if component.type == "heading" or component.type in _POSITIONAL_TYPES:
             out.append(component)
             continue
         props = strip(component.props)
