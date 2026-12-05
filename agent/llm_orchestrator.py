@@ -703,10 +703,28 @@ def _first_text(props: dict, *keys: str) -> str:
     return next((t for k in keys if (t := _text(props.get(k)))), "")
 
 
+def _echoes(title: str, body: str) -> bool:
+    """True when `body` is the title again: equal after folding, or starting with the title as a full sentence (ends in . ! ? or the Arabic ?)."""
+    ft, fb = _fold(title), _fold(body)
+    if not ft:
+        return False
+    return ft == fb or (title.strip()[-1] in ".!?\u061f" and fb.startswith(f"{ft} "))
+
+
+def _without_title(title: str, body: str) -> str:
+    """`body` minus a leading repeat of `title` ('' when it is only the title); unchanged when it does not repeat it."""
+    if not _echoes(title, body):
+        return body
+    if _fold(title) == _fold(body):
+        return ""
+    stripped = body.strip()
+    return stripped[len(title.strip()):].lstrip(" -:\u2013\u2014") if stripped.startswith(title.strip()) else body
+
+
 def _text_card(title: str, content: str, origin: str) -> A2UIComponent:
     """A component that cannot be its own type keeps its text as a calloutCard (never dropped)."""
     logger.warning(f"[FALLBACK] {origin} -> calloutCard (text kept)")
-    return generate_callout_card(type="info", title=title, content=content)
+    return generate_callout_card(type="info", title="" if _echoes(title, content) else title, content=content)
 
 
 def _leaf_texts(value) -> list[str]:
@@ -918,8 +936,8 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
             title = label if label and headline and label != headline else headline or label
             if title == label and headline and headline != label:
                 summary = " ".join(t for t in (headline, summary) if t)
-            if title and summary == title:
-                summary = ""
+            if title:
+                summary = _without_title(title, summary)
             if not title:
                 if summary:
                     return _text_card("", summary, "headlineCard without a title")
@@ -943,7 +961,8 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
                 return _unreadable("calloutCard", props, source)
             return generate_callout_card(
                 type=props.get("type") if props.get("type") in CALLOUT_TYPES else "info",
-                title=title,
+                # Reason: a model sometimes copies the same sentence into title and content; it is shown once.
+                title="" if _echoes(title, content) else title,
                 content=content
             )
 
@@ -991,7 +1010,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
             if not title:
                 return _text_card("", description, "stepCard with a description and no title")
             # Reason: a step given as one line has its text as the title and nothing to add (never dropped, nothing invented).
-            return generate_step_card(step_number=_step_number(props) or 1, title=title, description=description)
+            return generate_step_card(step_number=_step_number(props) or 1, title=title, description=_without_title(title, description))
 
         elif component_type == "comparisonTable":
             items = props.get("items", [])

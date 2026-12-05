@@ -317,3 +317,43 @@ def test_short_mode_partly_covered_paragraph_shows_each_source_sentence_once():
         components = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
     text = _all_text(components)
     assert all(text.count(sentence) == 1 for sentence in sentences), text
+
+
+def _fixed_llm(components: list[dict]):
+    import json
+
+    async def _fake(prompt: str, system_prompt: str = "", max_tokens: int = 4000, temperature: float = 0.7, model: str | None = None) -> str:
+        if BODY_MARK in prompt:
+            return json.dumps({"components": components})
+        return json.dumps({"layout_type": "summary_layout", "confidence": 0.9, "reasoning": "test"})
+
+    return _fake
+
+
+MEETING_INTRO = "The team met on Tuesday to review the launch checklist."
+MEETING_ITEMS = ["Sara will update the pricing page by Friday.", "Omar will email the beta users about the new date.", "Lina will book the demo room for next week."]
+
+
+def _spec(component_type: str, **props) -> dict:
+    return {"component_type": component_type, "zone": "content", "priority": "high", "props": props}
+
+
+def test_short_mode_drops_a_card_that_only_repeats_another_cards_sentence_even_without_a_gap():
+    # Recorded shape (fixed-v4-meeting.json): tldr holds the intro sentence and a headlineCard has it as its title.
+    blocks = [blk("m1", "paragraph", MEETING_INTRO), blk("m2", "paragraph", "\n".join(MEETING_ITEMS))]
+    specs = [_spec("tldr", content=MEETING_INTRO), _spec("headlineCard", title=MEETING_INTRO),
+             *[_spec("calloutCard", title="", content=t) for t in MEETING_ITEMS]]
+    with patch.object(llm_orchestrator, "call_llm", _fixed_llm(specs)):
+        components = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
+    text = _all_text(components)
+    assert all(text.count(sentence) == 1 for sentence in [MEETING_INTRO, *MEETING_ITEMS]), text
+    assert [c["type"] for c in components].count("calloutCard") == 3
+
+
+def test_short_mode_keeps_a_label_title_above_a_longer_callout():
+    sentence = "Break-even is expected in month nine at roughly 230 cups a day."
+    with patch.object(llm_orchestrator, "call_llm", _fixed_llm([_spec("calloutCard", title="Break-even", content=sentence), _spec("tldr", content=sentence)])):
+        components = _post({"mode": "short", "index": 0, "title": "", "source_blocks": [blk("p", "paragraph", sentence)]}).json()["components"]
+    callouts = [c for c in components if c["type"] == "calloutCard"]
+    assert callouts and callouts[0]["props"]["title"] == "Break-even"
+    assert _all_text(components).count(sentence) == 1

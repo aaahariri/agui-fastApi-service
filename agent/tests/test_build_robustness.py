@@ -334,3 +334,55 @@ def test_robustness_titled_step_card_with_a_numbered_description_splits_and_keep
 def test_robustness_titled_step_card_with_a_multi_line_dash_description_stays_one_step():
     built = build_all(step_spec(title="Shop", description="- buy cups\n- buy milk"), source="Shop\n- buy cups\n- buy milk")
     assert len(built) == 1 and built[0].type.endswith("tepCard")
+
+
+# --- a title that repeats the card's own text is dropped (seen: a callout with the same Arabic sentence as title and content)
+
+CLOSING = "نتوقع الوصول إلى نقطة التعادل في الشهر التاسع."
+TITLE_SENTENCE = "Break-even is expected in month nine."
+LONGER = f"{TITLE_SENTENCE} We assume 230 cups a day."
+
+
+def test_callout_title_equal_to_content_is_dropped():
+    c = build("calloutCard", {"title": CLOSING, "content": CLOSING})
+    assert c.props["title"] == "" and c.props["content"] == CLOSING
+
+
+def test_callout_title_equal_after_folding_case_punctuation_and_spacing_is_dropped():
+    c = build("calloutCard", {"title": "break even is  expected in month nine", "content": TITLE_SENTENCE})
+    assert c.props["title"] == "" and c.props["content"] == TITLE_SENTENCE
+
+
+def test_callout_content_starting_with_the_full_title_sentence_drops_the_title():
+    c = build("calloutCard", {"title": TITLE_SENTENCE, "content": LONGER})
+    assert c.props["title"] == "" and c.props["content"] == LONGER
+
+
+def test_short_label_title_above_a_longer_sentence_stays():
+    c = build("calloutCard", {"title": "Break-even", "content": LONGER})
+    assert c.props["title"] == "Break-even" and c.props["content"] == LONGER
+    c = build("calloutCard", {"title": "Break-even is expected", "content": LONGER})  # a prefix that is not a full sentence
+    assert c.props["title"] == "Break-even is expected"
+
+
+def test_text_card_fallback_does_not_repeat_title_as_content():
+    c = build("statCard", {"title": SENT, "value": SENT})
+    assert c.props["content"] == SENT and c.props["title"] == ""
+
+
+def test_headline_summary_equal_or_starting_with_the_title_is_trimmed():
+    c = build("headlineCard", {"title": TITLE_SENTENCE, "summary": TITLE_SENTENCE.upper()})
+    assert c.props["summary"] == ""
+    c = build("headlineCard", {"title": TITLE_SENTENCE, "summary": LONGER})
+    assert c.props["title"] == TITLE_SENTENCE and c.props["summary"] == "We assume 230 cups a day."
+    c = build("headlineCard", {"title": "Break-even", "summary": LONGER})
+    assert c.props["summary"] == LONGER
+
+
+def test_step_description_repeating_the_title_is_trimmed_but_a_real_description_stays():
+    c = build("stepCard", {"title": STEPS[0], "description": STEPS[0]})
+    assert c.props["description"] == ""
+    c = build("stepCard", {"title": STEPS[0], "description": f"{STEPS[0]} The landlord signs the same day."})
+    assert c.props["description"] == "The landlord signs the same day."
+    c = build("stepCard", {"title": "Lease", "description": STEPS[0]})
+    assert c.props["description"] == STEPS[0]

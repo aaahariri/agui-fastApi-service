@@ -182,9 +182,11 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     # Reason: the short pipeline condenses and can lose a spec it cannot build; the same coverage guard as sections mode
     # appends every source sentence no card carries (headings are rendered by the app, not guarded) and puts it in source order.
     body = blocks_to_markdown([b for b in req.source_blocks if b.kind != "heading"])
-    if gap := coverage_components(body, built):
-        built = order_by_source(drop_repeated_prose(drop_empty_components([*built, *gap])), body)
-    return built
+    gap = coverage_components(body, built)
+    # Reason: the model can also show one sentence in two cards (a tldr and a headline title), with or without a gap:
+    # a card whose every text piece is inside another kept card is dropped, as in sections mode. Order changes only when text was added.
+    built = drop_repeated_prose(drop_empty_components([*built, *gap]))
+    return order_by_source(built, body) if gap else built
 
 
 async def build_section(req: SectionRequest) -> list[dict]:
