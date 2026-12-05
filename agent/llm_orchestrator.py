@@ -15,7 +15,7 @@ from functools import partial
 from typing import AsyncGenerator
 import httpx
 from dotenv import load_dotenv
-from section_orchestrator import should_use_section_path, orchestrate_sections
+from section_orchestrator import should_use_section_path, orchestrate_sections, _contains, _fold
 
 from a2ui_generator import (
     A2UIComponent,
@@ -198,9 +198,9 @@ async def call_llm(prompt: str, system_prompt: str = "", max_tokens: int = 4000,
 
             # Reason: retry only rate limits and server errors; other 4xx are caller bugs.
             retryable = response.status_code == 429 or response.status_code >= 500
-            logger.error(f"[LLM] Status {response.status_code} (attempt {attempt}/{max_attempts}): {response.text}")
+            logger.error(f"[LLM] Status {response.status_code} (attempt {attempt}/{max_attempts}, body {len(response.text)} chars)")
             if not retryable or attempt == max_attempts:
-                raise Exception(f"LLM API error: {response.status_code} - {response.text}")
+                raise Exception(f"LLM API error: {response.status_code} (body {len(response.text)} chars)")
             await asyncio.sleep(2 ** attempt + random.uniform(0, 1))
 
 
@@ -235,7 +235,7 @@ def extract_json_from_response(response: str) -> dict:
         if recovered:
             logger.info(f"[JSON] Recovered {len(recovered)} components from truncated response")
             return {"components": recovered}
-        logger.debug(f"[JSON] Raw response: {response[:500]}...")
+        logger.debug(f"[JSON] Raw response: {len(response)} chars")
         return {}
 
 
@@ -392,8 +392,8 @@ Each component needs: component_type, priority, zone, and props with the documen
 {VERBATIM_COPY_RULE}
 RULES:
 1. Cover ALL sections of the document - do NOT stop at the first few sections.
-2. Use at least 6 different component types. No single type should exceed 40% of components.
-3. Never place 3+ consecutive components of the same type.
+2. Use at least 6 different component types. No single type should exceed 40% of components (except stepCard: a numbered list of steps is one stepCard per step, however many).
+3. Never place 3+ consecutive components of the same type, except stepCard: a numbered list of steps or actions is one stepCard per step, however many in a row (ranked lists and numbered findings go to keyTakeaways or bulletList).
 4. Match component types to content: quotes->QuoteCard, news stories->HeadlineCard, stats->StatCard, events->TimelineEvent.
 5. Use as many components as needed to hold all of the text."""
 
@@ -434,7 +434,7 @@ Return JSON with "components" array."""
         return []
 
     if not components:
-        logger.error(f"[LLM] No components parsed. Response first 1000 chars:\n{response[:1000]}")
+        logger.error(f"[LLM] No components parsed from a response of {len(response)} chars")
         raise ValueError(f"LLM returned no components. Parsed keys: {list(result.keys())}. Response length: {len(response)}. First 200 chars: {response[:200]}")
 
     # Validate variety
@@ -508,6 +508,106 @@ def apply_layout_and_zone(component: A2UIComponent, spec: dict) -> A2UIComponent
     return component
 
 
+# stepCard props that can hold the steps themselves (the prompt gives the model no schema, so it picks one).
+STEP_LIST_KEYS = ("steps", "items", "list")
+STEP_TEXT_KEYS = ("description", "content", "text", "body", "summary")
+STEP_EXTRA_KEYS = ("detail", "details", "additional_content")
+_DIGIT = r"[0-9\u0660-\u0669\u06f0-\u06f9]"
+# A list marker (numbered, or a dash bullet): "1." / "1)" / "1-" (also Arabic-Indic digits), "Step 1:" / "الخطوة ١:", or a dash bullet not followed by a figure.
+# Reason: only 1-2 digit markers, so a leading year ("2026. ...") or amount is never stripped.
+_STEP_NUMBER_PART = rf"(?:step|\u0627\u0644\u062e\u0637\u0648\u0629)\s*{_DIGIT}{{1,2}}\s*[:.\-)]\s*|{_DIGIT}{{1,2}}\s*[.)\-\u2013]\s+"
+_STEP_NUMBER_RE = re.compile(rf"^\s*(?:{_STEP_NUMBER_PART})", re.IGNORECASE)
+_STEP_MARKER_RE = re.compile(rf"^\s*(?:{_STEP_NUMBER_PART}|[-*\u2022]\s+(?!{_DIGIT}))", re.IGNORECASE)
+# Props that never carry source text.
+LAYOUT_PROP_KEYS = frozenset({"width_hint", "zone", "priority", "type", "id", "level", "sentiment", "icon", "highlight", "trend", "step_number"})
+# A fallback text must be a sentence, not a style value ("warning", "blue team").
+MIN_UNSOURCED_WORDS = 3
+
+
+def _keys_summary(props: dict) -> str:
+    """Prop keys for a log line: the count and the first 3 keys cut to 32 chars. Never values (keys can carry content)."""
+    return f"{len(props)} keys, first: {[str(k)[:32] for k in list(props)[:3]]}"
+
+
+def _step_number(props: dict) -> int:
+    """The explicit step number a spec carries (0 when none)."""
+    return next((n for k in ("step_number", "number", "step") if isinstance(n := props.get(k), int) and not isinstance(n, bool) and n > 0), 0)
+
+
+def _strip_marker(text: str, marker: re.Pattern = _STEP_MARKER_RE) -> str:
+    return marker.sub("", text, count=1).strip()
+
+
+def _step_entry(item) -> dict:
+    """One step of a list: a string is the step's title; an object keeps its keys, text-only becomes the title."""
+    if isinstance(item, dict):
+        entry = {k: v for k, v in item.items() if v is not None}
+        if not _text(entry.get("title")):
+            key = next((k for k in STEP_TEXT_KEYS if _text(entry.get(k))), None)
+            if key:
+                entry["title"] = entry.pop(key)
+        return entry
+    text = _strip_marker(_text(item))
+    return {"title": text} if text else {}
+
+
+def _split_numbered_text(value: str, numbered_only: bool = False) -> tuple[str, list[dict]]:
+    """
+    (text before the first marker, the steps) of a text with at least 2 marked lines; ("", []) otherwise. Numbered
+    markers win: when 2+ lines are numbered, dash lines are part of the step above. An unmarked line continues the step above it.
+    """
+    lines = [ln.strip() for ln in value.splitlines() if ln.strip()]
+    if sum(bool(_STEP_NUMBER_RE.match(ln)) for ln in lines) >= 2:
+        marker = _STEP_NUMBER_RE
+    elif not numbered_only and sum(bool(_STEP_MARKER_RE.match(ln)) for ln in lines) >= 2:
+        marker = _STEP_MARKER_RE
+    else:
+        return "", []
+    preface: list[str] = []
+    steps: list[str] = []
+    for ln in lines:
+        if marker.match(ln):
+            steps.append(_strip_marker(ln, marker))
+        elif steps:
+            steps[-1] = f"{steps[-1]} {ln}"
+        else:
+            preface.append(ln)
+    return " ".join(preface), [{"title": t} for t in steps if t]
+
+
+def _split_steps(props: dict) -> tuple[list[dict], dict]:
+    """(the separate steps a stepCard spec carries, the wrapper's own props to keep). ([], {}) when it is one step."""
+    for key in STEP_LIST_KEYS:
+        items = props.get(key)
+        if isinstance(items, list) and items:
+            steps = [e for e in map(_step_entry, items) if e]
+            if steps:
+                return steps, {k: v for k, v in props.items() if k != key}
+    # Reason: with a title the text is that step's own detail, so only a NUMBERED list in it is a list of steps.
+    titled = bool(_text(props.get("title")))
+    for key in STEP_TEXT_KEYS:
+        if isinstance(value := props.get(key), str):
+            preface, steps = _split_numbered_text(value, numbered_only=titled)
+            if steps:
+                rest = {k: v for k, v in props.items() if k != key}
+                return steps, {**rest, **({"preface": preface} if preface else {})}
+    return [], {}
+
+
+def _wrapper_callouts(spec: dict, wrapper: dict) -> tuple[list[dict], list[dict]]:
+    """
+    The own text of a stepCard that was split into steps, as callout specs (before the steps, after the steps):
+    title, description and text before the list come first; detail fields come after the list.
+    """
+    def callout(title: str, content: str) -> list[dict]:
+        if not title and not content:
+            return []
+        return [{**{k: v for k, v in spec.items() if k != "props"}, "component_type": "calloutCard", "props": {"title": title, "content": content}}]
+
+    head = " ".join(t for t in [_first_text(wrapper, *STEP_TEXT_KEYS), _text(wrapper.get("preface"))] if t)
+    return callout(_text(wrapper.get("title")), head), callout("", _first_text(wrapper, *STEP_EXTRA_KEYS))
+
+
 def expand_component_specs(specs: list[dict]) -> list[dict]:
     """
     Expand component specs that contain batched items into individual specs.
@@ -526,6 +626,18 @@ def expand_component_specs(specs: list[dict]) -> list[dict]:
     for spec in specs:
         component_type = spec.get("component_type", "")
         props = spec.get("props", {})
+
+        # Reason: models put a whole numbered list into one stepCard ({"steps": [...]}); a spec is one step.
+        # The web app renumbers runs of stepCards (lib/visualize/build-merge.ts), so numbers only run 1..n inside one split.
+        if component_type == "stepCard" and isinstance(props, dict):
+            steps, wrapper = _split_steps(props)
+            if steps:
+                before, after = _wrapper_callouts(spec, wrapper)
+                expanded.extend(before)
+                for n, step in enumerate(steps, 1):
+                    expanded.append({**spec, "props": {**step, "step_number": n, **({"width_hint": props["width_hint"]} if "width_hint" in props else {})}})
+                expanded.extend(after)
+                continue
 
         # Handle ProConItem with multiple items
         if component_type == "ProConItem":
@@ -595,6 +707,30 @@ def _text_card(title: str, content: str, origin: str) -> A2UIComponent:
     """A component that cannot be its own type keeps its text as a calloutCard (never dropped)."""
     logger.warning(f"[FALLBACK] {origin} -> calloutCard (text kept)")
     return generate_callout_card(type="info", title=title, content=content)
+
+
+def _leaf_texts(value) -> list[str]:
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [t for v in value for t in _leaf_texts(v)]
+    if isinstance(value, dict):
+        return [t for k, v in value.items() if k not in LAYOUT_PROP_KEYS for t in _leaf_texts(v)]
+    return []
+
+
+def _unreadable(component_type: str, props: dict, source: str | None) -> A2UIComponent | None:
+    """
+    Props in a shape the builder does not know: the texts in them that are real text are kept as a calloutCard.
+    Real text = 3+ words (a style value like "warning" or "blue team" is never shown), and, when the section source is
+    known, a whole-word match of it (the short and sections pipelines both restore the rest from the source). Only keys are logged.
+    """
+    folded = _fold(source) if source else None
+    texts = [t for t in _leaf_texts(props) if len(t.split()) >= MIN_UNSOURCED_WORDS and (folded is None or _contains(folded, _fold(t)))]
+    if texts:
+        return _text_card("", "\n".join(texts), f"{component_type} with unrecognised props ({_keys_summary(props)})")
+    logger.warning(f"[SKIP] {component_type}: no source text in props ({_keys_summary(props)})")
+    return None
 
 
 # A stat value is a figure; a sentence in it means the model used statCard as a text card.
@@ -679,6 +815,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
     elif component_type and component_type not in COMPONENT_TYPE_CANONICAL.values():
         logger.warning(f"[BUILD] Unknown component type: '{component_type}'")
 
+    source = content_analysis.get("source_text")
     try:
         # Map component types to generator functions
         if component_type == "tldr":
@@ -724,8 +861,8 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
             if not title or not value:
                 text = value or _first_text(props, "content", "text", "description")
                 if text:
-                    return _text_card(title, text, f"statCard title={title!r} value={value!r}")
-                logger.warning(f"[SKIP] statCard: missing required title={title!r} or value={value!r}")
+                    return _text_card(title, text, f"statCard missing title or value ({_keys_summary(props)})")
+                logger.warning(f"[SKIP] statCard: missing required title or value ({_keys_summary(props)})")
                 return None
             return generate_stat_card(
                 title=title,
@@ -758,7 +895,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
                 label = props.get("label") or props.get("title")
                 value = props.get("value")
                 if not label or value is None:
-                    logger.warning(f"[SKIP] metricRow: missing required label={label!r} or value={value!r}")
+                    logger.warning(f"[SKIP] metricRow: missing required label or value ({_keys_summary(props)})")
                     return None
                 return generate_metric_row(
                     label=label,
@@ -803,8 +940,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
             if not content:
                 if title:
                     return _text_card("", title, "calloutCard with only a title")
-                logger.warning("[SKIP] calloutCard: missing required content")
-                return None
+                return _unreadable("calloutCard", props, source)
             return generate_callout_card(
                 type=props.get("type") if props.get("type") in CALLOUT_TYPES else "info",
                 title=title,
@@ -814,8 +950,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
         elif component_type == "quoteCard":
             text = _first_text(props, "quote", "text", "content", "body")
             if not text:
-                logger.warning("[SKIP] quoteCard: missing required quote text")
-                return None
+                return _unreadable("quoteCard", props, source)
             author = _first_text(props, "author", "attribution", "by")
             if not author:
                 # Reason: an unattributed passage is the report's own text, not a quotation; no author is invented.
@@ -833,8 +968,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
                 items = props.get("items")
                 text = _text(items[0]) if isinstance(items, list) and items else ""
             if not text:
-                logger.warning("[SKIP] bulletList: no text content provided by LLM")
-                return None
+                return _unreadable("bulletList", props, source)
             return generate_bullet_point(text=text)
 
         elif component_type == "codeBlock":
@@ -852,14 +986,12 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
             body = _first_text(props, "description", "content", "text", "body", "summary")
             extra = _first_text(props, "detail", "details", "additional_content")
             description = " ".join(t for t in (body, extra) if t)
-            if not title or not description:
-                text = description or title
-                if text:
-                    return _text_card(title if description else "", text, f"stepCard title={title!r} description={description!r}")
-                logger.warning("[SKIP] stepCard: no title or description")
-                return None
-            number = next((n for k in ("step_number", "number", "step") if isinstance(n := props.get(k), int) and not isinstance(n, bool) and n > 0), 1)
-            return generate_step_card(step_number=number, title=title, description=description)
+            if not title and not description:
+                return _unreadable("stepCard", props, source)
+            if not title:
+                return _text_card("", description, "stepCard with a description and no title")
+            # Reason: a step given as one line has its text as the title and nothing to add (never dropped, nothing invented).
+            return generate_step_card(step_number=_step_number(props) or 1, title=title, description=description)
 
         elif component_type == "comparisonTable":
             items = props.get("items", [])
@@ -875,7 +1007,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
                 text = _first_text(props, "content", "text", "description", "summary")
                 if text:
                     return _text_card(_text(props.get("title")), text, "vsCard without itemA/itemB")
-                logger.warning(f"[SKIP] vsCard: missing required itemA={item_a!r} or itemB={item_b!r}")
+                logger.warning(f"[SKIP] vsCard: missing required itemA or itemB ({_keys_summary(props)})")
                 return None
             return generate_component("vsCard", {
                 "itemA": item_a,
@@ -887,7 +1019,7 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
         elif component_type == "linkPreview":
             url = props.get("url", "")
             if not is_valid_external_url(url):
-                logger.warning(f"[SKIP] linkPreview: invalid URL: {url!r}")
+                logger.warning(f"[SKIP] linkPreview: invalid URL ({_keys_summary(props)})")
                 return None
             return generate_link_card(
                 url=url,
@@ -964,7 +1096,7 @@ async def orchestrate_dashboard_with_llm(
 
     # Step 1: Parse markdown structure (fast, no LLM)
     parsed = parse_markdown(markdown_content)
-    logger.info(f"[PARSE] Title: {parsed.get('title', 'Untitled')}")
+    logger.info(f"[PARSE] Title: {len(parsed.get('title', ''))} chars")
     logger.info(f"[PARSE] Sections: {len(parsed.get('sections', []))}")
     logger.info(f"[PARSE] Code blocks: {len(parsed.get('code_blocks', []))}")
 
@@ -1007,7 +1139,7 @@ async def orchestrate_dashboard_with_llm(
     component_types_used = set()
 
     for spec in expanded_specs:
-        component = build_a2ui_component(spec, full_analysis)
+        component = build_a2ui_component(spec, {**full_analysis, "source_text": markdown_content})
         if component:
             # Apply layout width hints and semantic zone
             component = apply_layout_and_zone(component, spec)

@@ -308,6 +308,14 @@ Your task is to select and configure the OPTIMAL set of A2UI components to repre
   section below for its props; it is the one component whose props are a strict
   schema.
 
+### stepCard Props
+
+One stepCard per step, in source order (a numbered list of steps or actions with 5 items is 5 stepCards):
+`title` = the step's own text copied word for word (without its "1." marker),
+`description` = only extra detail the document gives for that step (omit it otherwise).
+Do not put several steps into one stepCard and do not use a `steps` array.
+Unnumbered action items, tasks and to-dos (who does what) are not steps: they imply no order, so use bulletList or keyTakeaways for them.
+
 ### figureBlock Props (STRICT SCHEMA)
 
 Send a structured spec. **Never send SVG, an image, or markup** — the app renders
@@ -427,6 +435,8 @@ You MUST follow these rules to ensure thorough content representation:
 
 ### Rule 4: No Consecutive Repetition
 - **Never place 3+ components of the same type consecutively**
+- Exception: a numbered list of steps or actions is one stepCard per step, however many in a row
+- Ranked lists and numbered findings, risks or criteria are not steps: use keyTakeaways or bulletList for them
 - If you need multiple StatCards, intersperse them with other components
 - Break up patterns with different component types
 
@@ -572,7 +582,8 @@ Return a JSON array of component specifications:
     {{"component_type": "calloutCard", "zone": "insights", "priority": "medium", "props": {{"width_hint": "half"}}}},
     {{"component_type": "codeBlock", "zone": "content", "priority": "high", "props": {{"width_hint": "full"}}}},
     {{"component_type": "figureBlock", "zone": "content", "priority": "high", "props": {{"width_hint": "full", "title": "Events ingested per quarter", "spec": {{"kind": "bar", "title": "Events ingested per quarter", "takeaway": "Q1 2026 is the first quarter above 90M", "focus": 2, "unit": "M", "items": [{{"label": "Q3 '25", "value": 51}}, {{"label": "Q4 '25", "value": 74}}, {{"label": "Q1 '26", "value": 96, "tip": "96M events"}}]}}}}}},
-    {{"component_type": "stepCard", "zone": "content", "priority": "high", "props": {{"width_hint": "full"}}}},
+    {{"component_type": "stepCard", "zone": "content", "priority": "high", "props": {{"title": "<the first step, copied word for word from the document>", "width_hint": "full"}}}},
+    {{"component_type": "stepCard", "zone": "content", "priority": "high", "props": {{"title": "<the second step, copied word for word>", "width_hint": "full"}}}},
     {{"component_type": "linkPreview", "zone": "resources", "priority": "medium", "props": {{"width_hint": "third"}}}},
     {{"component_type": "profileCard", "zone": "resources", "priority": "medium", "props": {{"width_hint": "third"}}}}
   ],
@@ -612,7 +623,7 @@ Return a JSON array of component specifications:
 ## Important Guidelines
 
 1. **COMPREHENSIVE COVERAGE**: Generate a component for EVERY major section — do NOT skip sections after the first few
-2. **Diversity First**: Aim for 6-8 different component types minimum. No single type should exceed 40% of total.
+2. **Diversity First**: Aim for 6-8 different component types minimum. No single type should exceed 40% of total (except stepCard: a numbered list of steps is one stepCard per step, however many).
 3. **Break Up Patterns**: Never have more than 2 consecutive identical components
 4. **Use Width Hints**: Specify width_hint for visual balance (third for stats, full for code/tables, half for callouts)
 5. **Use Semantic Zones**: ALWAYS assign a zone to each component (hero, metrics, insights, content, resources)
@@ -777,8 +788,12 @@ def validate_component_variety(components: list[dict]) -> dict:
     max_consecutive = 1
     current_consecutive = 1
 
+    # Reason: a numbered list of steps is one stepCard per step; a run of them is not a variety violation.
+    def is_step(t: str) -> bool:
+        return t.lower() == 'stepcard'
+
     for i in range(1, len(component_types)):
-        if component_types[i] == component_types[i-1]:
+        if component_types[i] == component_types[i-1] and not is_step(component_types[i]):
             current_consecutive += 1
             max_consecutive = max(max_consecutive, current_consecutive)
         else:
@@ -800,7 +815,7 @@ def validate_component_variety(components: list[dict]) -> dict:
     if len(components) >= 5:
         for comp_type, count in type_distribution.items():
             ratio = count / len(components)
-            if ratio > 0.40:
+            if ratio > 0.40 and not is_step(comp_type):
                 meets_no_dominance = False
                 violations.append(
                     f"'{comp_type}' dominates at {count}/{len(components)} ({ratio:.0%}), max allowed is 40%"

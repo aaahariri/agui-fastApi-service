@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 
 import llm_orchestrator
 from agent import DashboardState, run_direct_pipeline
-from generate_helpers import blk, doc_blocks, fake_llm, para
+from generate_helpers import BODY_MARK, blk, doc_blocks, fake_llm, para
 from main import app
 from section_api import SectionRequest, SourceBlock, blocks_to_markdown, build_section
 
@@ -204,3 +204,116 @@ def test_api_generate_is_unchanged_by_the_new_routes():
     """/api/generate still reads only markdown_content and ignores source_blocks."""
     response = TestClient(app).post("/api/generate", json={"source_blocks": doc_blocks()})
     assert response.status_code == 400 and "markdown_content" in response.json()["error"]
+
+
+STEP_LINES = [
+    "Sign the lease for the kiosk location by March 15.",
+    "Order the espresso machine and grinders (8-week lead time).",
+    "Hire and train two baristas in April.",
+    "Run a soft opening for nearby offices in the first week of May.",
+    "Hold the public grand opening on May 20.",
+]
+
+
+def _steps_llm():
+    """The shape the production models return for a numbered list: stepCards whose props are {"steps": [str, ...]}."""
+    import json
+
+    async def _fake(prompt: str, system_prompt: str = "", max_tokens: int = 4000, temperature: float = 0.7, model: str | None = None) -> str:
+        if BODY_MARK in prompt:
+            return json.dumps({"components": [
+                {"component_type": "stepCard", "zone": "content", "priority": "high", "props": {"steps": STEP_LINES[:2], "width_hint": "half"}},
+                {"component_type": "stepCard", "zone": "content", "priority": "high", "props": {"steps": STEP_LINES[2:4], "width_hint": "half"}},
+                {"component_type": "stepCard", "zone": "content", "priority": "high", "props": {"steps": STEP_LINES[4:], "width_hint": "half"}},
+            ]})
+        return json.dumps({"layout_type": "summary_layout", "confidence": 0.9, "reasoning": "test"})
+
+    return _fake
+
+
+def _numbered_list_blocks() -> list[dict]:
+    # The web app sends a numbered list as ONE paragraph unit, items joined by "\n" (service-blocks.ts).
+    return [blk("p1", "paragraph", "The opening plan has five steps."), blk("p2", "paragraph", "\n".join(STEP_LINES))]
+
+
+def _all_text(components: list[dict]) -> str:
+    return " ".join(str(c["props"]) for c in components)
+
+
+@pytest.mark.parametrize("mode, title", [("short", ""), ("sections", "Plan")])
+def test_numbered_list_input_renders_every_step_in_order(mode, title):
+    blocks = _numbered_list_blocks()
+    if mode == "sections":
+        blocks = [blk("h", "heading", "Plan", 2), *blocks]
+    with patch.object(llm_orchestrator, "call_llm", _steps_llm()):
+        components = _post({"mode": mode, "index": 1, "title": title, "source_blocks": blocks}).json()["components"]
+    steps = [c["props"]["title"] for c in components if c["type"] == "stepCard"]
+    assert steps == STEP_LINES
+    # every source sentence appears (the intro sentence was in no component: the short-mode coverage guard adds it)
+    assert all(text in _all_text(components) for text in ["The opening plan has five steps.", *STEP_LINES])
+
+
+B_LINES = [
+    "Our plan is to open a specialty coffee kiosk in the business district of Riyadh, serving office workers between 7 am and 3 pm.",
+    "We expect around 180 cups a day in the first three months, rising to 260 cups a day by month six.",
+    "Budget: the total startup budget is $85,000.",
+    "Break-even is expected in month nine at roughly 230 cups a day with an average ticket of $4.80.",
+]
+
+
+def _b_like_llm():
+    """What the production models did with input B: copy the first sentence, a metricRow that cannot be built, the steps; the rest is in no card."""
+    import json
+
+    async def _fake(prompt: str, system_prompt: str = "", max_tokens: int = 4000, temperature: float = 0.7, model: str | None = None) -> str:
+        if BODY_MARK in prompt:
+            return json.dumps({"components": [
+                {"component_type": "tldr", "zone": "hero", "priority": "high", "props": {"content": B_LINES[0]}},
+                {"component_type": "metricRow", "zone": "metrics", "priority": "high", "props": {"width_hint": "full"}},
+                {"component_type": "stepCard", "zone": "content", "priority": "high", "props": {"steps": STEP_LINES, "width_hint": "full"}},
+            ]})
+        return json.dumps({"layout_type": "summary_layout", "confidence": 0.9, "reasoning": "test"})
+
+    return _fake
+
+
+def test_short_mode_keeps_every_source_sentence_once_and_in_source_order():
+    blocks = [blk("b1", "paragraph", B_LINES[0]), blk("b2", "paragraph", B_LINES[1]), blk("b3", "paragraph", B_LINES[2]),
+              blk("b4", "paragraph", "\n".join(STEP_LINES)), blk("b5", "paragraph", B_LINES[3])]
+    with patch.object(llm_orchestrator, "call_llm", _b_like_llm()):
+        components = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
+    text = _all_text(components)
+    for sentence in [*B_LINES, *STEP_LINES]:
+        assert text.count(sentence) == 1, sentence
+    positions = [text.index(s) for s in [B_LINES[0], B_LINES[1], B_LINES[2], *STEP_LINES, B_LINES[3]]]
+    assert positions == sorted(positions)
+
+
+def test_short_mode_adds_nothing_when_the_cards_already_carry_all_text():
+    blocks = [blk("t", "heading", "Short note", 1), blk("p1", "paragraph", para(1, 1)), blk("p2", "paragraph", para(1, 2))]
+    components = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
+    assert [c["type"] for c in components] == ["calloutCard", "calloutCard"]
+
+
+def _partly_covered_llm():
+    """Card A copies the first two sentences, card B paraphrases the third."""
+    import json
+
+    async def _fake(prompt: str, system_prompt: str = "", max_tokens: int = 4000, temperature: float = 0.7, model: str | None = None) -> str:
+        if BODY_MARK in prompt:
+            return json.dumps({"components": [
+                {"component_type": "calloutCard", "zone": "insights", "priority": "high", "props": {"title": "", "content": "The kiosk opens in May. It serves 120 cups a day."}},
+                {"component_type": "calloutCard", "zone": "insights", "priority": "high", "props": {"title": "", "content": "Break even comes around month 9."}},
+            ]})
+        return json.dumps({"layout_type": "summary_layout", "confidence": 0.9, "reasoning": "test"})
+
+    return _fake
+
+
+def test_short_mode_partly_covered_paragraph_shows_each_source_sentence_once():
+    sentences = ["The kiosk opens in May.", "It serves 120 cups a day.", "Break-even is month nine."]
+    blocks = [blk("p", "paragraph", " ".join(sentences))]
+    with patch.object(llm_orchestrator, "call_llm", _partly_covered_llm()):
+        components = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
+    text = _all_text(components)
+    assert all(text.count(sentence) == 1 for sentence in sentences), text

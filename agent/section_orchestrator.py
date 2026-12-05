@@ -53,8 +53,8 @@ SECTION_INSTRUCTIONS = f"""
 Read the section top to bottom. Every line goes into exactly one component, in source order; pick the card by what the text IS:
 - A figure with its label (a number, percentage, currency amount, count) -> statCard: `value` = the figure as written, `label` = the words that describe it, `title` = the label line above it when there is one.
 - A key judgement, verdict, warning or recommendation sentence -> calloutCard: the sentence goes in `content`, the label line directly above it goes in `title`.
-- 3 to 5 short parallel items (a list of strengths, risks, criteria, next steps) -> keyTakeaways: one source item per entry in `items`, the label line above as `title`.
-- Ordered actions -> stepCard, one per step. Quotes with a named author -> quoteCard. A table -> dataTable.
+- 3 to 5 short parallel items (a list of strengths, risks, criteria, recommendations; also ranked lists and numbered findings) -> keyTakeaways: one source item per entry in `items`, the label line above as `title`.
+- A numbered list of steps or actions -> stepCard, one per step (any number in a row; not for ranked lists or findings; unnumbered action items or to-dos are not steps). Quotes with a named author -> quoteCard. A table -> dataTable.
 - A label line followed by text becomes the `title` of the card that holds that text. Give sibling cards of one group the same shape: all titled or all untitled.
 - A paragraph of explanation -> a calloutCard or tldr holding the paragraph; a list that fits no card above -> bulletList (text unchanged).
 - Use the card type that fits each piece: numbers -> statCard, steps -> stepCard, short parallel items -> keyTakeaways, a key judgement -> calloutCard; avoid using one type for everything.
@@ -1081,7 +1081,7 @@ async def _build_section(
         text = f"## {title}\n\n{body}" if title else body
         specs = await select_fn(analysis, layout, text, SECTION_INSTRUCTIONS)
     for spec in expand_fn(specs):
-        component = build_fn(spec, analysis)
+        component = build_fn(spec, {**analysis, "source_text": text})
         if component:
             built.append(clean_component(apply_fn(component, spec)))
 
@@ -1096,7 +1096,7 @@ async def _build_section(
     body_components = drop_steps_echoed_by_lists(body_components)
     ordered = order_by_source(drop_duplicate_components([*heading, *body_components]), body)
     if late := order_violations(body, ordered):
-        logger.warning(f"[ORDER] section {title!r}: {len(late)} sentence(s) still out of source order: {[s[:40] for s in late[:3]]}")
+        logger.warning(f"[ORDER] section {section_id}: {len(late)} sentence(s) still out of source order")
     return group_short_rows(dedupe_repeated_titles(ordered, body), section_id)
 
 

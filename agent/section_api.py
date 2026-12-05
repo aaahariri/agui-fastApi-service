@@ -27,6 +27,10 @@ from section_orchestrator import (
     PSEUDO_MIN_CHARS,
     InputTooLongError,
     _build_section,
+    coverage_components,
+    drop_empty_components,
+    drop_repeated_prose,
+    order_by_source,
 )
 from source_refs import component_refs
 from usage import log_usage, start_usage, stop_usage
@@ -171,10 +175,16 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     """The existing short pipeline (classify, layout, components), run on the section's text as one section."""
     state = DashboardState(markdown_content=blocks_to_markdown(req.source_blocks))
     await run_direct_pipeline(state)
-    return [
+    built = [
         A2UIComponent(type=c["type"], id=c["id"], props=c["props"], layout=c.get("layout"), zone=c.get("zone"))
         for c in state.components
     ]
+    # Reason: the short pipeline condenses and can lose a spec it cannot build; the same coverage guard as sections mode
+    # appends every source sentence no card carries (headings are rendered by the app, not guarded) and puts it in source order.
+    body = blocks_to_markdown([b for b in req.source_blocks if b.kind != "heading"])
+    if gap := coverage_components(body, built):
+        built = order_by_source(drop_repeated_prose(drop_empty_components([*built, *gap])), body)
+    return built
 
 
 async def build_section(req: SectionRequest) -> list[dict]:

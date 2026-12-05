@@ -82,6 +82,47 @@ class TestPromptTemplates:
         assert "at least 4 DIFFERENT component types" in COMPONENT_SELECTION_PROMPT
         assert "Never place 3+ components of the same type consecutively" in COMPONENT_SELECTION_PROMPT
 
+    def test_component_selection_prompt_defines_step_card_props(self):
+        """The model is told the stepCard props the builder reads: one card per step, title = the step's text."""
+        assert "### stepCard Props" in COMPONENT_SELECTION_PROMPT
+        assert "One stepCard per step" in COMPONENT_SELECTION_PROMPT
+
+    def test_step_cards_are_exempt_from_the_consecutive_type_rule_in_every_prompt(self):
+        """A numbered list of 5 steps is 5 stepCards in a row: both 'never 3+ consecutive' rules must allow it."""
+        import inspect
+        import llm_orchestrator
+        for text in (COMPONENT_SELECTION_PROMPT, inspect.getsource(llm_orchestrator.select_components_with_llm)):
+            rule = next(ln for ln in text.splitlines() if "3+" in ln and "same type" in ln)
+            rest = text[text.index(rule):text.index(rule) + 500]
+            assert "stepCard" in rest, rest[:200]
+        assert "numbered list of steps or actions" in COMPONENT_SELECTION_PROMPT
+        assert "ranked lists" in COMPONENT_SELECTION_PROMPT.lower() and "keyTakeaways or bulletList" in COMPONENT_SELECTION_PROMPT
+
+    def test_step_cards_are_exempt_from_the_40_percent_rule_in_every_prompt(self):
+        import inspect
+        import llm_orchestrator
+        for text in (COMPONENT_SELECTION_PROMPT, inspect.getsource(llm_orchestrator.select_components_with_llm)):
+            rule = next(ln for ln in text.splitlines() if "40%" in ln and "exceed" in ln)
+            assert "stepCard" in text[text.index(rule):text.index(rule) + 300], rule
+
+    def test_variety_validation_ignores_step_cards_in_the_consecutive_and_dominance_counts(self):
+        steps = [{'component_type': 'stepCard'} for _ in range(5)] + [{'component_type': 'StepCard'}]
+        others = [{'component_type': t} for t in ('tldr', 'statCard', 'calloutCard', 'keyTakeaways', 'codeBlock')]
+        result = validate_component_variety([others[0], *steps, *others[1:]])
+        assert result['meets_no_consecutive'] and result['meets_no_dominance'] and result['valid'], result['violations']
+        three_stats = [{'component_type': 'statCard'}] * 3
+        assert not validate_component_variety([*three_stats, *others])['meets_no_consecutive']
+
+    def test_unnumbered_action_items_are_not_step_cards(self):
+        from section_orchestrator import SECTION_INSTRUCTIONS
+        for text in (COMPONENT_SELECTION_PROMPT, SECTION_INSTRUCTIONS):
+            assert "unnumbered" in text.lower() and "not steps" in text
+
+    def test_section_prompt_sends_numbered_steps_to_step_cards_and_ranked_lists_elsewhere(self):
+        from section_orchestrator import SECTION_INSTRUCTIONS
+        assert "numbered list of steps or actions" in SECTION_INSTRUCTIONS
+        assert "ranked" in SECTION_INSTRUCTIONS and "keyTakeaways" in SECTION_INSTRUCTIONS
+
     def test_component_selection_prompt_has_examples(self):
         """Test that component selection prompt includes good and bad examples."""
         assert "Example Good Selection" in COMPONENT_SELECTION_PROMPT
