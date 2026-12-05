@@ -887,6 +887,47 @@ def snap_near_copies(components: list[A2UIComponent], body: str) -> list[A2UICom
     return components
 
 
+def strip_heading_copies(components: list[A2UIComponent], headings: list[str]) -> list[A2UIComponent]:
+    """
+    A source heading is shown as its own heading component, never as card text. Any visible text piece of a card (a whole
+    field, a list item, or one line of a multi-line field) that equals a source heading once folded (case, punctuation, a
+    trailing colon, Arabic diacritics) is removed; a card left with no visible text is dropped. Sentences that merely mention
+    the heading stay. Heading components are never touched. Enforced in code, so it does not depend on the model.
+    """
+    keys = {k for h in headings if (k := _fold(h))}
+    if not keys:
+        return components
+
+    def is_copy(text: str) -> bool:
+        return _fold(text) in keys
+
+    def strip(value: Any) -> Any:
+        if isinstance(value, str):
+            if "\n" in value:
+                return "\n".join(line for line in value.split("\n") if not is_copy(line))
+            return "" if is_copy(value) else value
+        if isinstance(value, list):
+            kept = [strip(v) for v in value]
+            return [v for v in kept if any(s.strip() for s in _leaf_strings(v)) or not _leaf_strings(v)]
+        if isinstance(value, dict):
+            return {k: (v if k in _RAW_PROP_KEYS or k in _HIDDEN_PROP_KEYS else strip(v)) for k, v in value.items()}
+        return value
+
+    out: list[A2UIComponent] = []
+    for component in components:
+        if component.type == "heading":
+            out.append(component)
+            continue
+        props = strip(component.props)
+        if props != component.props:
+            component.props = props
+            # Reason: a card that held only the heading (a headline "Launch plan") would render as an empty placeholder.
+            if not any(s.strip() for s in _leaf_strings(props)):
+                continue
+        out.append(component)
+    return out
+
+
 def _covering_index(text: str, component_leaves: list[list[str]]) -> int | None:
     """Index of the first component whose text holds `text` (folded, whole words); None when none does."""
     key = _fold(text)

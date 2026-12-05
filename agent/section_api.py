@@ -32,6 +32,8 @@ from section_orchestrator import (
     drop_repeated_prose,
     order_by_source,
     snap_near_copies,
+    strip_heading_copies,
+    strip_label_colon,
 )
 from source_refs import component_refs
 from usage import log_usage, start_usage, stop_usage
@@ -215,8 +217,10 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
         A2UIComponent(type=c["type"], id=c["id"], props=c["props"], layout=c.get("layout"), zone=c.get("zone"))
         for c in state.components
     ]
+    # Reason: the model sees the headings for context and copies them into cards; they are shown as heading components instead.
+    built = strip_heading_copies(built, [b.text for b in req.source_blocks if b.kind == "heading"])
     # Reason: the short pipeline condenses and can lose a spec it cannot build; the same coverage guard as sections mode
-    # appends every source sentence no card carries (headings are rendered by the app, not guarded) and puts it in source order.
+    # appends every source sentence no card carries (headings are added below, not guarded) and puts it in source order.
     body = blocks_to_markdown([b for b in req.source_blocks if b.kind != "heading"])
     # Reason: a model copy with a typo (a stray letter in an Arabic word) snaps to its source sentence before coverage, as in sections mode.
     built = snap_near_copies(built, body)
@@ -224,7 +228,28 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     # Reason: the model can also show one sentence in two cards (a tldr and a headline title), with or without a gap:
     # a card whose every text piece is inside another kept card is dropped, as in sections mode. Order changes only when text was added.
     built = drop_repeated_prose(drop_empty_components([*built, *gap]))
-    return order_by_source(built, body) if gap else built
+    return with_source_headings(order_by_source(built, body) if gap else built, req.source_blocks)
+
+
+def with_source_headings(components: list[A2UIComponent], blocks: list[SourceBlock]) -> list[A2UIComponent]:
+    """
+    Each source heading becomes a heading component, placed before the first card that shows text from a block after it.
+    A card with no source text (a figure) keeps the place of the card before it. Headings after every card go last.
+    """
+    index = {b.id: i for i, b in enumerate(blocks)}
+    pending = [
+        (i, A2UIComponent(type="heading", id=f"heading-{i}", props={"text": strip_label_colon(b.text.strip()), "level": b.level}, zone="content"))
+        for i, b in enumerate(blocks) if b.kind == "heading"
+    ]
+    out: list[A2UIComponent] = []
+    position = -1
+    for component in components:
+        found = [index[r.block_id] for r in component_refs(component, blocks) if r.block_id in index]
+        position = min(found) if found else position
+        while pending and pending[0][0] < position:
+            out.append(pending.pop(0)[1])
+        out.append(component)
+    return [*out, *(h for _, h in pending)]
 
 
 async def build_section(req: SectionRequest) -> list[dict]:

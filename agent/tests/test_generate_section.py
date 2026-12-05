@@ -73,7 +73,8 @@ def test_short_mode_components_carry_source_references():
     for k, c in enumerate(components, 1):
         assert c["id"] == f"s0-{k}"
         (ref,) = c["source"]
-        assert c["props"]["content"] == texts[ref["block_id"]][ref["start"]:ref["end"]]
+        shown = c["props"]["text"] if c["type"] == "heading" else c["props"]["content"]
+        assert shown == texts[ref["block_id"]][ref["start"]:ref["end"]]
 
 
 def test_table_component_returns_a_block_level_reference():
@@ -106,7 +107,9 @@ def test_short_mode_matches_the_short_pipeline_apart_from_ids_groups_and_source(
     direct = [{"type": c["type"], "props": c["props"], "zone": c.get("zone"), "width": (c.get("layout") or {}).get("width")} for c in state.components]
     served = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
     got = [{"type": c["type"], "props": c["props"], "zone": c.get("zone"), "width": (c.get("layout") or {}).get("width")} for c in served]
-    assert direct and got == direct
+    # Reason: the service adds each source heading as a heading component in front of the pipeline's cards.
+    assert direct and got[0]["type"] == "heading" and got[0]["props"] == {"text": "Short note", "level": 1}
+    assert got[1:] == direct
 
 
 def test_ids_and_groups_are_unique_across_sections_in_any_finish_order():
@@ -292,7 +295,7 @@ def test_short_mode_keeps_every_source_sentence_once_and_in_source_order():
 def test_short_mode_adds_nothing_when_the_cards_already_carry_all_text():
     blocks = [blk("t", "heading", "Short note", 1), blk("p1", "paragraph", para(1, 1)), blk("p2", "paragraph", para(1, 2))]
     components = _post({"mode": "short", "index": 0, "title": "", "source_blocks": blocks}).json()["components"]
-    assert [c["type"] for c in components] == ["calloutCard", "calloutCard"]
+    assert [c["type"] for c in components] == ["heading", "calloutCard", "calloutCard"]
 
 
 def _partly_covered_llm():
