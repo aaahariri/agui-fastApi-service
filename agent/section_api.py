@@ -28,8 +28,10 @@ from section_orchestrator import (
     InputTooLongError,
     _build_section,
     coverage_components,
+    drop_duplicate_components,
     drop_empty_components,
     drop_repeated_prose,
+    drop_steps_echoed_by_lists,
     order_by_source,
     restore_step_labels,
     snap_near_copies,
@@ -231,7 +233,11 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     gap = coverage_components(body, built)
     # Reason: the model can also show one sentence in two cards (a tldr and a headline title), with or without a gap:
     # a card whose every text piece is inside another kept card is dropped, as in sections mode.
-    built = drop_repeated_prose(drop_empty_components([*built, *gap]))
+    # Reason: lists are compared with step cards first: the repeat pass never drops a stepCard, and it would cut a list that
+    # shows the whole run down to the lines the run lacks.
+    built = drop_repeated_prose(drop_steps_echoed_by_lists(drop_empty_components([*built, *gap])))
+    # Reason: the repeat pass never drops a short label, so the same short line in two whole cards is dropped here.
+    built = drop_duplicate_components(built)
     # Reason: always source order, as in sections mode: headings are placed by source position (a late card shown first would pull
     # every heading to the top) and a step label is judged by its card's place.
     # Reason: step labels go last: the heading components end a run of steps.

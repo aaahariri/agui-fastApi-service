@@ -1224,3 +1224,11 @@ def test_two_source_labels_merged_into_one_multiline_title_both_count_as_shown()
     out = order_by_source(comps, body)
     assert order_violations(body, out) == []
     assert [c.type for c in out] == ["calloutCard", "calloutCard"]
+
+
+def test_a_symbol_only_step_card_is_not_counted_as_shown_by_a_list():
+    from section_orchestrator import drop_steps_echoed_by_lists
+
+    step = _comp("stepCard", stepNumber=1, title="—", description="")
+    takeaways = _comp("keyTakeaways", items=["Money is asked for before the launch."])
+    assert drop_steps_echoed_by_lists([step, takeaways]) == [step, takeaways]

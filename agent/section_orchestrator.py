@@ -445,15 +445,15 @@ def drop_repeated_prose(components: list[A2UIComponent]) -> list[A2UIComponent]:
 
 def drop_duplicate_components(components: list[A2UIComponent]) -> list[A2UIComponent]:
     """
-    Keep the first of any components whose WHOLE visible text is identical (a verdict headline followed
-    by a callout holding only that verdict; a card repeating its section heading). Headings are never
-    dropped. The text stays once, so nothing is lost.
+    Keep the first of any prose or step cards whose WHOLE visible text is identical (a verdict headline followed
+    by a callout holding only that verdict). The text stays once, so nothing is lost. Other cards are never merged:
+    two figures or links can share every visible word and differ in value or URL. Headings are never dropped.
     """
     seen: set[str] = set()
     kept: list[A2UIComponent] = []
     for component in components:
         text = _key(" ".join(s for s in _leaf_strings(component.props) if s.strip()))
-        if text and text in seen and component.type != "heading":
+        if text and text in seen and component.type in _TRACE_FIELDS:
             continue
         seen.add(text)
         kept.append(component)
@@ -507,37 +507,79 @@ def _step_words(component: A2UIComponent) -> list[str]:
     return _words(" ".join(_leaf_strings([component.props.get("title"), component.props.get("description")])))
 
 
-def _item_words(component: A2UIComponent) -> list[list[str]]:
-    return [w for s in _leaf_strings(component.props.get("items")) if (w := _words(s))]
+def _list_items(component: A2UIComponent) -> list[str]:
+    """Item texts of a list card (a model bulletList holds one `text`, a gap-fill list and keyTakeaways hold `items`)."""
+    items = component.props.get("items", [component.props.get("text")])
+    return [text for i in items if isinstance(text := i.get("text") if isinstance(i, dict) else i, str)]
+
+
+def _with_and_without_label(text: str) -> tuple[str, str]:
+    label = _STEP_LABEL_RE.match(_plain(text))
+    return _fold(text), _fold(_plain(text)[label.end():] if label else text)
+
+
+def _shown_by(text: str, line: str) -> bool:
+    """`line` is the whole of `text`, or `text` after a step label. A label on `text` alone is not shown."""
+    folded = _fold(text)
+    return bool(folded) and folded in _with_and_without_label(line)
+
+
+def _card_text(card: A2UIComponent) -> tuple[str, list[str]]:
+    """(title and description as one text, the title and each description line) of a stepCard."""
+    title, description = (str(card.props.get(k, "")) for k in ("title", "description"))
+    return f"{title} {description}", [line for line in (title, *description.split("\n")) if _fold(line)]
+
+
+def _list_shows_card(items: list[str], card: A2UIComponent, adjacent: bool) -> bool:
+    whole, lines = _card_text(card)
+    if any(_shown_by(whole, i) for i in items) or (lines and all(any(_shown_by(line, i) for i in items) for line in lines)):
+        return True
+    # Reason: an item next to the run can hold the whole card and more ("title: description. And ...").
+    return adjacent and any(_has_words(_words(i), _step_words(card)) for i in items)
 
 
 def drop_steps_echoed_by_lists(components: list[A2UIComponent]) -> list[A2UIComponent]:
     """
-    A run of stepCards directly next to a bulletList that carries the same text shows it twice. Keep one:
-    the stepCards (richer structure) when the list adds nothing beyond them, otherwise the list that
-    holds all the text. Whole-word matching only; nothing is reworded.
+    A list card (keyTakeaways, or a stretch of bulletLists) and a run of stepCards showing the same lines show them twice.
+    (a) the step cards of all runs together show every list item: the list goes. (b) else each run whose every card the list
+    shows goes. (c) then the items the remaining cards show leave the list. An item leaves only when it is a card's whole text,
+    title or description line, or that text without the step label (`_shown_by`): what is removed is wholly in what stays.
+    Nothing is reworded or moved.
     """
-    drop: set[int] = set()
-    for i, component in enumerate(components):
-        if component.type != "bulletList":
+    runs: list[list[int]] = []
+    lists: list[list[int]] = []
+    for i, c in enumerate(components):
+        groups = runs if c.type == "stepCard" else lists if c.type in ("bulletList", "keyTakeaways") else None
+        if groups is None:
             continue
-        items = _item_words(component)
-        run: list[int] = []
-        for rng in (range(i - 1, -1, -1), range(i + 1, len(components))):
-            side = []
-            for k in rng:
-                if components[k].type != "stepCard":
-                    break
-                side.append(k)
-            run += side
-        steps = {k: _step_words(components[k]) for k in run}
-        if not items or not steps:
-            continue
-        if all(any(_has_words(w, item) for w in steps.values()) for item in items):
-            drop.add(i)
-            continue
-        drop.update(k for k, w in steps.items() if any(_has_words(item, w) for item in items))
-    return [c for i, c in enumerate(components) if i not in drop]
+        if groups and groups[-1][-1] == i - 1 and c.type != "keyTakeaways" and components[i - 1].type == c.type:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    dropped: set[int] = set()
+
+    def shown(text: str) -> bool:
+        cards = [_card_text(components[k]) for run in runs for k in run if k not in dropped]
+        return any(_shown_by(text, line) for whole, lines in cards for line in (whole, *lines))
+
+    for group in lists:
+        texts = [text for i in group for text in _list_items(components[i])]
+        if not all(map(shown, texts)):
+            for run in runs:
+                adjacent = run[-1] + 1 == group[0] or group[-1] + 1 == run[0]
+                if all(_list_shows_card(texts, components[k], adjacent) for k in run):
+                    dropped.update(run)
+        for i in group:
+            items = _list_items(components[i])
+            kept = [text for text in items if not shown(text)]
+            if items and not kept:
+                dropped.add(i)
+            elif len(kept) < len(items):
+                props = components[i].props
+                components[i].props = {**props, "items": [
+                    e for e in props["items"] if (e.get("text") if isinstance(e, dict) else e) in kept
+                ]}
+    return [c for i, c in enumerate(components) if i not in dropped]
 
 
 def _label_and_body(component: A2UIComponent, source_keys: list[str]) -> tuple[str, str] | None:
@@ -1282,10 +1324,12 @@ async def _build_section(
     built = restore_step_labels(snap_near_copies(built, prose), prose)
     built = place_partial_lines(prose, snap_to_source(drop_untraceable_components(built, prose), prose))
     built = strip_heading_copies(built, [text for _, text in inner], prose)
-    body_components = drop_repeated_prose(drop_empty_components([*built, *coverage_components(prose, built)]))
+    gap_filled = drop_empty_components([*built, *coverage_components(prose, built)])
+    # Reason: before the repeat pass, which would cut a list that shows a whole run of steps down to the lines the run lacks.
+    body_components = drop_repeated_prose(drop_steps_echoed_by_lists(gap_filled))
     # Reason: the repeat pass can leave a label card behind the body it labels.
     body_components = place_labels_before_bodies(body_components, prose)
-    # Reason: after the repeat pass, because it can move a survivor next to the cards that echo it.
+    # Reason: again after the repeat pass, because it can move a survivor next to the cards that echo it.
     body_components = drop_steps_echoed_by_lists(body_components)
     subheadings = [
         A2UIComponent(type="heading", id=f"subheading-{n}", props={"text": strip_label_colon(text.strip()), "level": level}, zone="content")

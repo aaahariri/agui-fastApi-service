@@ -478,7 +478,11 @@ def test_two_steps_with_the_same_title_do_not_swap_labels(mode):
     specs = [_spec("stepCard", title="Research", description=sellers), _spec("stepCard", title="Research", description=buyers)]
     components = _build(mode, [f"Step one: Research\n{buyers}", f"Step two: Research\n{sellers}"], specs)
     cards = sorted((c["props"]["description"], c["props"]["title"]) for c in components if c["type"] == "stepCard")
-    assert cards == [(buyers, "Research"), (sellers, "Research")], components
+    if mode == "sections":
+        assert cards == [(buyers, "Research"), (sellers, "Research")], components
+    else:  # the list of both whole labelled lines holds each card entirely, so it replaces them
+        assert not cards, components
+        assert _list_items(components) == [f"Step one: Research {buyers}", f"Step two: Research {sellers}"]
 
 
 @BOTH_MODES
@@ -495,3 +499,158 @@ def test_a_step_label_separated_by_a_dash(mode, dash):
     components = _build(mode, lines, STEP_SHAPES["label-dropped"]([], STEP_TEXTS))
     assert [c["type"] for c in components] == ["stepCard"] * 3, components
     assert _titles(components) == STEP_TEXTS
+
+
+# --- step cards beside a list card that shows the same lines ----------------------------------------------------------
+
+# Rebuilt from a live short-mode reply (card types: headlineCard, stepCard, stepCard, calloutCard, calloutCard, keyTakeaways).
+LIVE_CASES = {name: STEP_CASES[name] for name in ("english-words", "arabic-ordinals")}
+CLOSING = "تجربة النشر"
+
+
+def _items(component: dict) -> list[str]:
+    props = component["props"]
+    return [i if isinstance(i, str) else i["text"] for i in props.get("items", [props.get("text", "")])]
+
+
+def _list_items(components: list[dict]) -> list[str]:
+    return [item for c in components if c["type"] in ("bulletList", "keyTakeaways") for item in _items(c)]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("case", LIVE_CASES)
+def test_a_list_holding_every_step_replaces_the_incomplete_step_cards(mode, case):
+    labels, texts = LIVE_CASES[case]
+    lines = _lines(labels, texts)
+    specs = [_spec("headlineCard", title=lines[0]), _spec("stepCard", title=texts[1]), _spec("stepCard", title=texts[2]),
+             _spec("calloutCard", title="", content=lines[0]), _spec("calloutCard", title="", content=CLOSING),
+             _spec("keyTakeaways", items=lines)]
+    components = _build(mode, [*lines, CLOSING], specs)
+    assert not _titles(components), components
+    assert _list_items(components) == lines
+    assert all(_all_text(components).count(text) == 1 for text in [*texts, CLOSING]), components
+
+
+@BOTH_MODES
+def test_a_bullet_list_holding_every_step_replaces_the_step_cards(mode):
+    labels, texts = STEP_CASES["english-words"]
+    lines = [*_lines(labels, texts), "The budget for all of this is 500 dollars."]
+    specs = [_spec("stepCard", title=texts[1]), _spec("stepCard", title=texts[2]), _spec("bulletList", items=lines)]
+    components = _build(mode, lines, specs)
+    assert not _titles(components), components
+    assert _list_items(components) == lines
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("list_type", ["keyTakeaways", "bulletList"])
+@pytest.mark.parametrize("labelled", [True, False], ids=["items-with-labels", "items-without"])
+def test_a_list_that_only_repeats_the_step_cards_is_dropped(mode, list_type, labelled):
+    labels, texts = STEP_CASES["english-words"]
+    lines = _lines(labels, texts)
+    specs = [*STEP_SHAPES["label-dropped"](labels, texts), _spec(list_type, items=lines if labelled else texts)]
+    components = _build(mode, lines, specs)
+    assert [c["type"] for c in components] == ["stepCard"] * 3, components
+    assert _titles(components) == texts
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("list_type", ["keyTakeaways", "bulletList"])
+def test_only_the_repeated_items_leave_a_list_that_lacks_some_steps(mode, list_type):
+    labels, texts = STEP_CASES["english-words"]
+    lines = _lines(labels, texts)
+    extra = "The budget for all of this is 500 dollars."
+    specs = [*STEP_SHAPES["label-dropped"](labels, texts), _spec(list_type, items=[lines[1], lines[2], extra])]
+    components = _build(mode, [*lines, extra], specs)
+    assert _titles(components) == texts, components
+    assert _list_items(components) == [extra]
+
+
+@BOTH_MODES
+def test_steps_with_nested_lines_are_not_repeated_as_a_list(mode):
+    lines = ["Step one: talk to ten customers today.", "Ask them what they pay now.", "Step two: build a small version soon."]
+    block = blk("p", "orderedList", "\n".join(lines))
+    block["line_depths"] = [0, 1, 0]
+    blocks = [block] if mode == "short" else [blk("h", "heading", "Plan", 2), block]
+    specs = [_spec("stepCard", title="talk to ten customers today.", description=lines[1]),
+             _spec("stepCard", title="build a small version soon."), _spec("keyTakeaways", items=lines)]
+    with patch.object(llm_orchestrator, "call_llm", _fixed_llm(specs)):
+        response = _post({"mode": mode, "index": 1, "title": "Plan", "source_blocks": blocks})
+    components = [c for c in response.json()["components"] if c["type"] != "heading"]
+    assert [c["type"] for c in components] == ["stepCard", "stepCard"], components
+    assert [c["props"]["description"] for c in components] == [lines[1], ""]
+
+
+@BOTH_MODES
+def test_takeaways_in_other_words_than_the_steps_stay_whole(mode):
+    labels, texts = STEP_CASES["english-words"]
+    lines = _lines(labels, texts)
+    other = ["Customers come first in this plan.", "Money is asked for before the launch."]
+    specs = [*STEP_SHAPES["label-dropped"](labels, texts), _spec("keyTakeaways", items=other)]
+    components = _build(mode, [*lines, *other], specs)
+    assert _titles(components) == texts, components
+    (takeaways,) = [c for c in components if c["type"] == "keyTakeaways"]
+    assert takeaways["props"]["items"] == other
+
+
+# --- a list never takes a label with it, keeps the source order, and short repeated lines show once -------------------
+
+BUDGET = "The budget for all of this is 500 dollars."
+TWO_LINES = ["Step one: Talk to ten customers today.", "Step two: Build a small version soon."]
+TWO_BARE = ["Talk to ten customers today.", "Build a small version soon."]
+
+
+@BOTH_MODES
+def test_a_list_without_labels_never_replaces_cards_that_carry_them(mode):
+    specs = [*STEP_SHAPES["label-dropped"]([], TWO_BARE), _spec("keyTakeaways", items=[*TWO_BARE, BUDGET])]
+    components = _build(mode, [*TWO_LINES, BUDGET], specs)
+    assert _titles(components) == TWO_BARE, components  # numbered 1 and 2: the cards still say "Step one" / "Step two"
+    assert _list_items(components) == [BUDGET]
+
+
+@BOTH_MODES
+def test_labels_in_nested_lines_are_not_lost_to_a_card_with_the_bare_lines(mode):
+    parent = "Open the plan with some research."
+    block = blk("p", "orderedList", "\n".join([parent, *TWO_LINES]))
+    block["line_depths"] = [0, 1, 1]
+    blocks = [block] if mode == "short" else [blk("h", "heading", "Plan", 2), block]
+    specs = [_spec("stepCard", title=parent, description="\n".join(TWO_BARE)), _spec("keyTakeaways", items=TWO_LINES)]
+    with patch.object(llm_orchestrator, "call_llm", _fixed_llm(specs)):
+        response = _post({"mode": mode, "index": 1, "title": "Plan", "source_blocks": blocks})
+    text = _all_text(response.json()["components"])
+    assert all(line in text for line in TWO_LINES), text
+
+
+@BOTH_MODES
+def test_a_list_matching_two_separate_runs_keeps_the_source_order(mode):
+    lines = [TWO_LINES[0], BUDGET, TWO_LINES[1]]
+    specs = [_spec("stepCard", title=TWO_BARE[0]), _spec("calloutCard", title="", content=BUDGET),
+             _spec("stepCard", title=TWO_BARE[1]), _spec("keyTakeaways", items=TWO_LINES)]
+    components = _build(mode, lines, specs)
+    assert [c["type"] for c in components] == ["stepCard", "calloutCard", "stepCard"], components
+    assert _titles(components) == [TWO_BARE[0], TWO_LINES[1]]  # the second run has one card, so "Step two" stays
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("first, second", [
+    (_spec("calloutCard", title="", content=CLOSING), _spec("keyTakeaways", items=[CLOSING])),
+    (_spec("headlineCard", title=CLOSING), _spec("calloutCard", title="", content=CLOSING)),
+], ids=["callout-and-takeaways", "headline-and-callout"])
+def test_a_short_line_in_two_whole_cards_shows_once(mode, first, second):
+    components = _build(mode, [TWO_LINES[0], CLOSING], [_spec("stepCard", title=TWO_BARE[0]), first, second])
+    assert _all_text(components).count(CLOSING) == 1, components
+
+
+@BOTH_MODES
+def test_figures_with_the_same_label_and_different_values_both_stay(mode):
+    lines = ["Revenue: 42 dollars", "Revenue: 99 dollars"]
+    specs = [_spec("statCard", label="Revenue", value=v) for v in ("42 dollars", "99 dollars")]
+    components = _build(mode, lines, specs)
+    assert [c["props"]["value"] for c in components if c["type"] == "statCard"] == ["42 dollars", "99 dollars"], components
+
+
+@BOTH_MODES
+def test_links_with_the_same_title_and_different_urls_both_stay(mode):
+    urls = ["https://example.com/first", "https://example.com/second"]
+    specs = [_spec("linkPreview", url=u, title="Read the docs") for u in urls]
+    components = _build(mode, [f"Read the docs {u}" for u in urls], specs)
+    assert [c["props"]["url"] for c in components if c["type"] == "linkPreview"] == urls, components

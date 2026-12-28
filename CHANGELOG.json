@@ -4,6 +4,23 @@
       "date": "2026-12-28",
       "type": "fix",
       "severity": "medium",
+      "commit": "pending",
+      "title": "fix(convert): steps are not shown twice by a list card and step cards",
+      "description": "A keyTakeaways or bulletList card holding the same lines as step cards stayed beside them. drop_steps_echoed_by_lists now covers keyTakeaways and model bulletLists, runs in short mode too, and runs before the repeat pass: the list goes when the step cards show all its items, a run of step cards goes when the list shows all of them, and then the items the remaining cards show leave the list. An item leaves only when it is wholly on a card that stays, so a list without labels never takes a labelled card with it, and a list matching two runs keeps the source order. Short mode also drops a prose or step card whose whole text repeats an earlier one. drop_duplicate_components now merges only prose and step cards, never figures or links.",
+      "linear": [
+        "t_9573c564"
+      ],
+      "files": [
+        "agent/section_orchestrator.py: drop_steps_echoed_by_lists, _build_section",
+        "agent/section_api.py: _build_short_mode",
+        "agent/tests/test_generate_section.py"
+      ],
+      "status": "Done"
+    },
+    {
+      "date": "2026-12-28",
+      "type": "fix",
+      "severity": "medium",
       "commit": "a00a2a7",
       "title": "fix(convert): labelled steps are step cards only, not repeated as a list",
       "description": "A step card that lost its line's label (dropped by the model, used as the card title, or a numbered 'Step 1:' stripped from a steps list) was not seen as covering the line, so coverage added every step again as a bulletList. restore_step_labels gives the card its source line back before coverage (short and sections modes); strip_step_labels removes a Step / الخطوة label after ordering only when its number equals the card's place in its run of step cards. Other labels ('Week one:', a run that starts at 'Step 3:') stay. A title-only match needs exactly one fitting line, and a line with no words after its label is never matched. Dashes (-, en, em) separate a step label. Short mode now always orders cards by source, not only when text was added or the note has headings.",
