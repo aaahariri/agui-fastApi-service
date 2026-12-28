@@ -823,6 +823,70 @@ def snap_to_source(components: list[A2UIComponent], body: str) -> list[A2UICompo
     return components
 
 
+# The words that start a step label ("Step 1:", "الخطوة الأولى:"). llm_orchestrator builds its list-marker pattern from them too.
+STEP_WORD = r"(?:step|\u0627\u0644\u062e\u0637\u0648\u0629)"
+# Reason: neighbouring parts use disjoint character classes, so both label patterns run in linear time. A ".", ")" or dash
+# must be followed by a space, so "Step 1.5" is not read as the label "Step 1.".
+_STEP_LABEL_RE = re.compile(rf"^\s*{STEP_WORD}\s*([^\s:\uff1a.)\-\u2013\u2014]+)\s*(?:[:\uff1a]\s*|[.)\-\u2013\u2014]\s+)(?=\S)", re.IGNORECASE)
+# Any other line label: up to three words and a colon ("Week one:").
+_COLON_LABEL_RE = re.compile(r"^\s*[^\s:\uff1a]+(?:\s+[^\s:\uff1a]+){0,2}\s*[:\uff1a]\s+(?=\S)")
+_NUMBER_WORDS = {
+    _fold(word): n
+    for words in (
+        "one two three four five six seven eight nine ten eleven twelve",
+        "الأولى الثانية الثالثة الرابعة الخامسة السادسة السابعة الثامنة التاسعة العاشرة",
+        "الاولى",
+    )
+    for n, word in enumerate(words.split(), 1)
+}
+
+
+def restore_step_labels(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
+    """
+    Give a stepCard back the label of its own source line ("Step one: ..."), which the model drops or makes the card title,
+    and which expand_component_specs strips from a steps list. Without it coverage does not find the line on the card and
+    adds it again. A card takes a line only when its text (title and description, or the title alone) equals that line with
+    or without the label once folded; each line is taken once. A title-only match (the description stays) needs exactly one
+    fitting line, so steps sharing a title cannot swap labels. A line with no words after its label is never given to a card.
+    `strip_step_labels` removes the label after ordering.
+    """
+    labelled: list[tuple[set[str], str]] = []
+    for kind, lines in _source_item_lines(body):
+        for line in map(_plain, lines if kind != "row" else []):
+            label = _STEP_LABEL_RE.match(line) or _COLON_LABEL_RE.match(line)
+            # Reason: a text of symbols only ("Budget: —") folds to nothing and would match any card titled with a symbol.
+            if label and (body_key := _fold(line[label.end():])):
+                labelled.append(({_fold(line), body_key}, line))
+    for component in components:
+        if component.type != "stepCard":
+            continue
+        title, description = (str(component.props.get(k, "")) for k in ("title", "description"))
+        for text, rest in ((f"{title} {description}", ""), (title, description)):
+            key = _fold(text)
+            hits = [i for i, (keys, _) in enumerate(labelled) if key in keys]
+            if hits and (not rest or len(hits) == 1):
+                component.props = {**component.props, "title": labelled.pop(hits[0])[1], "description": rest}
+                break
+    return components
+
+
+def strip_step_labels(components: list[A2UIComponent]) -> list[A2UIComponent]:
+    """
+    The web app numbers a run of stepCards from 1, so a "Step N:" title label equal to the card's place in its run says
+    the number twice: it is removed. Any other label stays (a run that starts at "Step 3:", "Week one:"). Call it on the
+    final component order.
+    """
+    place = 0
+    for component in components:
+        place = place + 1 if component.type == "stepCard" else 0
+        title = component.props.get("title")
+        if place and isinstance(title, str) and (label := _STEP_LABEL_RE.match(title)):
+            number = _fold(label.group(1))
+            if (int(number) if number.isdecimal() else _NUMBER_WORDS.get(number)) == place:
+                component.props = {**component.props, "title": title[label.end():]}
+    return components
+
+
 # A model copy with at most this many character edits (insert / delete / substitute, on the folded text) is a damaged copy of a
 # source sentence, not a rewording. An absolute cap, not a ratio: a ratio would allow more damage in a longer sentence.
 MAX_COPY_EDITS = 2
@@ -1215,7 +1279,8 @@ async def _build_section(
     # mode: the model sees them for context, every content pass runs on the text without them, and their copies are stripped in code.
     inner = [(len(m.group(1)), m.group(2).strip()) for m in _MD_HEADING_RE.finditer(body) if _fold(m.group(2))]
     prose = _MD_HEADING_RE.sub("", body) if inner else body
-    built = place_partial_lines(prose, snap_to_source(drop_untraceable_components(snap_near_copies(built, prose), prose), prose))
+    built = restore_step_labels(snap_near_copies(built, prose), prose)
+    built = place_partial_lines(prose, snap_to_source(drop_untraceable_components(built, prose), prose))
     built = strip_heading_copies(built, [text for _, text in inner], prose)
     body_components = drop_repeated_prose(drop_empty_components([*built, *coverage_components(prose, built)]))
     # Reason: the repeat pass can leave a label card behind the body it labels.
@@ -1230,7 +1295,8 @@ async def _build_section(
     ordered = order_by_source(drop_duplicate_components([*heading, *subheadings, *body_components]), body)
     if late := order_violations(body, ordered):
         logger.warning(f"[ORDER] section {section_id}: {len(late)} sentence(s) still out of source order")
-    return group_short_rows(dedupe_repeated_titles(ordered, prose), section_id)
+    # Reason: labels go after the title dedupe, which would blank two steps left with the same text.
+    return group_short_rows(strip_step_labels(dedupe_repeated_titles(ordered, prose)), section_id)
 
 
 def _opening(preamble: str) -> list[A2UIComponent]:

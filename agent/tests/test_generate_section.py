@@ -360,3 +360,138 @@ def test_short_mode_keeps_a_label_title_above_a_longer_callout():
     callouts = [c for c in components if c["type"] == "calloutCard"]
     assert callouts and callouts[0]["props"]["title"] == "Break-even"
     assert _all_text(components).count(sentence) == 1
+
+
+# --- step cards and their "Step one:" labels (t_9573c564) ------------------------------------------------------------
+
+STEP_TEXTS = ["talk to ten customers and write down their problems.", "build a small version in two weeks.",
+              "ask for payment early and measure the result."]
+AR_TEXTS = ["تحدث مع عشرة عملاء واكتب مشاكلهم.", "ابنِ نسخة صغيرة خلال أسبوعين.", "اطلب الدفع مبكرا وقس النتيجة."]
+STEP_CASES = {
+    "english-words": (["Step one", "Step two", "Step three"], STEP_TEXTS),
+    "digits": (["Step 1", "Step 2", "Step 3"], STEP_TEXTS),
+    "arabic-ordinals": (["الخطوة الأولى", "الخطوة الثانية", "الخطوة الثالثة"], AR_TEXTS),
+    "arabic-digits": (["الخطوة ١", "الخطوة ٢", "الخطوة ٣"], AR_TEXTS),
+}
+# How the model returns the three cards: without the label, with the label as the card's title, inside one steps list.
+STEP_SHAPES = {
+    "label-dropped": lambda labels, texts: [_spec("stepCard", title=t) for t in texts],
+    "label-as-title": lambda labels, texts: [_spec("stepCard", title=lb, description=t) for lb, t in zip(labels, texts)],
+    "steps-list": lambda labels, texts: [_spec("stepCard", steps=[f"{lb}: {t}" for lb, t in zip(labels, texts)])],
+}
+BOTH_MODES = pytest.mark.parametrize("mode", ["short", "sections"])
+
+
+def _lines(labels: list[str], texts: list[str]) -> list[str]:
+    return [f"{lb}: {t}" for lb, t in zip(labels, texts)]
+
+
+def _build(mode: str, lines: list[str], specs: list[dict]) -> list[dict]:
+    blocks = [blk(f"p{n}", "paragraph", line) for n, line in enumerate(lines)]
+    if mode == "sections":
+        blocks = [blk("h", "heading", "Plan", 2), *blocks]
+    with patch.object(llm_orchestrator, "call_llm", _fixed_llm(specs)):
+        response = _post({"mode": mode, "index": 1, "title": "Plan" if mode == "sections" else "", "source_blocks": blocks})
+    assert response.status_code == 200
+    return [c for c in response.json()["components"] if c["type"] != "heading"]
+
+
+def _titles(components: list[dict]) -> list[str]:
+    return [c["props"]["title"] for c in components if c["type"] == "stepCard"]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("shape", STEP_SHAPES)
+@pytest.mark.parametrize("case", STEP_CASES)
+def test_labelled_steps_become_step_cards_only_without_the_label(mode, shape, case):
+    labels, texts = STEP_CASES[case]
+    components = _build(mode, _lines(labels, texts), STEP_SHAPES[shape](labels, texts))
+    assert [c["type"] for c in components] == ["stepCard"] * 3, components
+    assert _titles(components) == texts
+    assert [c["props"]["description"] for c in components] == ["", "", ""]
+    assert all(len(c["source"]) == 1 for c in components)
+
+
+@BOTH_MODES
+def test_steps_that_start_at_three_keep_their_labels(mode):
+    labels = ["Step 3", "Step 4", "Step 5"]
+    components = _build(mode, _lines(labels, STEP_TEXTS), STEP_SHAPES["label-dropped"](labels, STEP_TEXTS))
+    assert [c["type"] for c in components] == ["stepCard"] * 3, components
+    assert _titles(components) == _lines(labels, STEP_TEXTS)
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("shape", ["label-dropped", "label-as-title"])
+def test_a_label_that_is_not_a_step_label_stays(mode, shape):
+    labels = ["Week one", "Week two", "Week three"]
+    components = _build(mode, _lines(labels, STEP_TEXTS), STEP_SHAPES[shape](labels, STEP_TEXTS))
+    assert [c["type"] for c in components] == ["stepCard"] * 3, components
+    assert _titles(components) == _lines(labels, STEP_TEXTS)
+
+
+@BOTH_MODES
+def test_a_real_extra_line_beside_labelled_steps_is_still_added(mode):
+    labels, texts = STEP_CASES["english-words"]
+    extra = "The budget for all of this is 500 dollars."
+    components = _build(mode, [*_lines(labels, texts), extra], STEP_SHAPES["label-dropped"](labels, texts))
+    assert [c["type"] for c in components] == ["stepCard"] * 3 + ["bulletList"], components
+    assert _titles(components) == texts
+    assert components[-1]["props"]["items"] == [{"text": extra}]
+
+
+@BOTH_MODES
+def test_two_separate_runs_of_steps_are_each_counted_from_one(mode):
+    labels, texts = ["Step one", "Step two"], STEP_TEXTS[:2]
+    middle = "After the launch the team starts the second round of work."
+    second = ["call the first buyers again next month.", "fix the three biggest complaints first."]
+    specs = [*STEP_SHAPES["label-dropped"](labels, texts), _spec("calloutCard", title="", content=middle),
+             *STEP_SHAPES["label-dropped"](labels, second)]
+    components = _build(mode, [*_lines(labels, texts), middle, *_lines(labels, second)], specs)
+    assert [c["type"] for c in components] == ["stepCard", "stepCard", "calloutCard", "stepCard", "stepCard"], components
+    assert _titles(components) == [*texts, *second]
+
+
+@BOTH_MODES
+def test_a_card_that_matches_no_source_line_is_left_alone(mode):
+    """A reworded card gets no label; the source line it does not carry is still shown."""
+    line = "Step one: talk to ten customers and write down their problems."
+    components = _build(mode, [line], [_spec("stepCard", title="Interview customers")])
+    assert _titles(components) in ([], ["Interview customers"])
+    assert _all_text(components).count(line) == 1
+
+
+@BOTH_MODES
+def test_cards_follow_the_source_order_before_labels_are_judged(mode):
+    """The model returns the paragraph last; in source order it ends the first run, so "Step two" is no longer card 2."""
+    labels, texts = STEP_CASES["english-words"]
+    first, second, third = _lines(labels, texts)
+    middle = "After the launch the team starts the second round of work."
+    specs = [*STEP_SHAPES["label-dropped"](labels, texts), _spec("calloutCard", title="", content=middle)]
+    components = _build(mode, [first, middle, second, third], specs)
+    assert [c["type"] for c in components] == ["stepCard", "calloutCard", "stepCard", "stepCard"], components
+    assert _titles(components) == [texts[0], second, third]
+
+
+@BOTH_MODES
+def test_two_steps_with_the_same_title_do_not_swap_labels(mode):
+    buyers, sellers = "Ask ten buyers about the price.", "Ask ten sellers about the cost."
+    specs = [_spec("stepCard", title="Research", description=sellers), _spec("stepCard", title="Research", description=buyers)]
+    components = _build(mode, [f"Step one: Research\n{buyers}", f"Step two: Research\n{sellers}"], specs)
+    cards = sorted((c["props"]["description"], c["props"]["title"]) for c in components if c["type"] == "stepCard")
+    assert cards == [(buyers, "Research"), (sellers, "Research")], components
+
+
+@BOTH_MODES
+def test_a_card_titled_with_a_symbol_does_not_take_a_line_whose_text_is_a_symbol(mode):
+    other = "The rest of this page is about something else."
+    components = _build(mode, ["Budget: —", other], [_spec("stepCard", title="—", description=other)])
+    assert _titles(components) == ["—"], components
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("dash", ["-", "–", "—"], ids=["hyphen", "en-dash", "em-dash"])
+def test_a_step_label_separated_by_a_dash(mode, dash):
+    lines = [f"{lb} {dash} {t}" for lb, t in zip(["Step one", "Step two", "Step three"], STEP_TEXTS)]
+    components = _build(mode, lines, STEP_SHAPES["label-dropped"]([], STEP_TEXTS))
+    assert [c["type"] for c in components] == ["stepCard"] * 3, components
+    assert _titles(components) == STEP_TEXTS

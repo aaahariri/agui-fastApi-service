@@ -15,7 +15,7 @@ from functools import partial
 from typing import AsyncGenerator
 import httpx
 from dotenv import load_dotenv
-from section_orchestrator import should_use_section_path, orchestrate_sections, _contains, _fold
+from section_orchestrator import should_use_section_path, orchestrate_sections, _contains, _fold, STEP_WORD
 
 from a2ui_generator import (
     A2UIComponent,
@@ -515,7 +515,7 @@ STEP_EXTRA_KEYS = ("detail", "details", "additional_content")
 _DIGIT = r"[0-9\u0660-\u0669\u06f0-\u06f9]"
 # A list marker (numbered, or a dash bullet): "1." / "1)" / "1-" (also Arabic-Indic digits), "Step 1:" / "الخطوة ١:", or a dash bullet not followed by a figure.
 # Reason: only 1-2 digit markers, so a leading year ("2026. ...") or amount is never stripped.
-_STEP_NUMBER_PART = rf"(?:step|\u0627\u0644\u062e\u0637\u0648\u0629)\s*{_DIGIT}{{1,2}}\s*[:.\-)]\s*|{_DIGIT}{{1,2}}\s*[.)\-\u2013]\s+"
+_STEP_NUMBER_PART = rf"{STEP_WORD}\s*{_DIGIT}{{1,2}}\s*[:.\-)]\s*|{_DIGIT}{{1,2}}\s*[.)\-\u2013]\s+"
 _STEP_NUMBER_RE = re.compile(rf"^\s*(?:{_STEP_NUMBER_PART})", re.IGNORECASE)
 _STEP_MARKER_RE = re.compile(rf"^\s*(?:{_STEP_NUMBER_PART}|[-*\u2022]\s+(?!{_DIGIT}))", re.IGNORECASE)
 # Props that never carry source text.
