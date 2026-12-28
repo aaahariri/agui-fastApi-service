@@ -4,7 +4,7 @@
       "date": "2026-12-28",
       "type": "fix",
       "severity": "medium",
-      "commit": "pending",
+      "commit": "42bfd6f",
       "title": "fix(convert): steps are not shown twice by a list card and step cards",
       "description": "A keyTakeaways or bulletList card holding the same lines as step cards stayed beside them. drop_steps_echoed_by_lists now covers keyTakeaways and model bulletLists, runs in short mode too, and runs before the repeat pass: the list goes when the step cards show all its items, a run of step cards goes when the list shows all of them, and then the items the remaining cards show leave the list. An item leaves only when it is wholly on a card that stays, so a list without labels never takes a labelled card with it, and a list matching two runs keeps the source order. Short mode also drops a prose or step card whose whole text repeats an earlier one. drop_duplicate_components now merges only prose and step cards, never figures or links.",
       "linear": [
