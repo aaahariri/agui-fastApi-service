@@ -1,6 +1,24 @@
 {
   "entries": [
     {
+      "date": "2026-12-28",
+      "type": "fix",
+      "severity": "medium",
+      "commit": "a00a2a7",
+      "title": "fix(convert): labelled steps are step cards only, not repeated as a list",
+      "description": "A step card that lost its line's label (dropped by the model, used as the card title, or a numbered 'Step 1:' stripped from a steps list) was not seen as covering the line, so coverage added every step again as a bulletList. restore_step_labels gives the card its source line back before coverage (short and sections modes); strip_step_labels removes a Step / الخطوة label after ordering only when its number equals the card's place in its run of step cards. Other labels ('Week one:', a run that starts at 'Step 3:') stay. A title-only match needs exactly one fitting line, and a line with no words after its label is never matched. Dashes (-, en, em) separate a step label. Short mode now always orders cards by source, not only when text was added or the note has headings.",
+      "linear": [
+        "t_9573c564"
+      ],
+      "files": [
+        "agent/section_orchestrator.py: restore_step_labels, strip_step_labels, STEP_WORD, _build_section",
+        "agent/section_api.py: _build_short_mode",
+        "agent/llm_orchestrator.py: list-marker pattern reuses STEP_WORD",
+        "agent/tests/test_generate_section.py"
+      ],
+      "status": "Done"
+    },
+    {
       "date": "2026-12-05",
       "type": "fix",
       "severity": "low",
