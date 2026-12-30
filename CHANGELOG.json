@@ -4,7 +4,7 @@
       "date": "2026-12-30",
       "type": "fix",
       "severity": "medium",
-      "commit": "",
+      "commit": "43489ed",
       "title": "fix(convert): a card the model reworded no longer stands beside the original text in a short note",
       "description": "Short mode now runs drop_untraceable_components, as sections mode does, so the source text is shown once in its own words. A 'Step 1:' the model adds no longer costs the step card. Missing lines around a covered part (a table typed in the middle of a paragraph) are restored as separate runs in their place. A short line of a block no card shows is not taken as the label of the next block. A card that cuts a sentence short is dropped as a repeat, unless it is itself a whole source sentence.",
       "linear": [
