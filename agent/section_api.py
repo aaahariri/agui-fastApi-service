@@ -51,6 +51,8 @@ from usage import log_usage, start_usage, stop_usage
 Mode = Literal["short", "sections"]
 _LIST_KINDS = frozenset({"bulletList", "orderedList", "taskList"})
 MAX_BODY_BYTES = 1_000_000
+# Reason: each level adds two spaces to a line, so an unbounded depth would let a small request build a huge text.
+MAX_LIST_DEPTH = 20
 
 
 class SourceBlock(BaseModel):
@@ -126,7 +128,7 @@ def _list_markdown(block: SourceBlock) -> str:
         if depth is None and out:
             out[-1] = f"{out[-1]} {text}"
             continue
-        depth = depth or 0
+        depth = min(depth or 0, MAX_LIST_DEPTH)
         if depth == 0 and block.kind == "orderedList":
             number += 1
             marker = f"{number}."

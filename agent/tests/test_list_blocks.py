@@ -225,3 +225,9 @@ def test_dropped_list_item_is_restored_on_its_own_in_source_order(mode):
 def test_nested_lines_count_as_their_own_items_for_coverage():
     items = extract_source_items(md("orderedList", ORDERED_LINES, ORDERED_DEPTHS))
     assert [t for _, t in items] == ORDERED_LINES
+
+
+def test_an_absurd_list_depth_does_not_blow_up_the_text():
+    from section_api import MAX_LIST_DEPTH, SourceBlock, blocks_to_markdown
+    block = SourceBlock(id="l", kind="bulletList", text="top\ndeep", line_depths=[0, 100_000])
+    assert blocks_to_markdown([block]) == f"- top\n{'  ' * MAX_LIST_DEPTH}- deep"
