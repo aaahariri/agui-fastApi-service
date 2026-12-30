@@ -1261,10 +1261,10 @@ def place_partial_lines(body: str, built: list[A2UIComponent]) -> list[A2UICompo
         )
 
     # Reason: a short line of a block no card shows belongs to that block; it is not the label of the next one.
-    items = [
-        (kind, ln, len(item) > 1 and not any(shown(other) for other in item))
-        for kind, item in _source_item_lines(body) for ln in item
-    ]
+    items: list[tuple[str, str, bool]] = []
+    for kind, item in _source_item_lines(body):
+        in_missing_block = len(item) > 1 and not any(map(shown, item))
+        items += [(kind, ln, in_missing_block) for ln in item]
     lines = [ln for _, ln, _ in items]
     inserts: list[tuple[int, int, A2UIComponent]] = []  # (position, order, component)
     for n, (kind, line, in_missing_block) in enumerate(items):

@@ -240,13 +240,16 @@ def _between_headings(blocks: list[SourceBlock]) -> list[list[SourceBlock]]:
 
 async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     """The existing short pipeline (classify, layout, components), run on the section's text as one section."""
-    state = DashboardState(markdown_content=blocks_to_markdown(req.source_blocks))
+    markdown = blocks_to_markdown(req.source_blocks)
+    if len(markdown) > MAX_INPUT_CHARS:
+        raise InputTooLongError(f"Section is {len(markdown)} chars (limit {MAX_INPUT_CHARS}); split it into smaller sections.")
+    state = DashboardState(markdown_content=markdown)
     await run_direct_pipeline(state)
     built = [
         clean_component(A2UIComponent(type=c["type"], id=c["id"], props=c["props"], layout=c.get("layout"), zone=c.get("zone")))
         for c in state.components
     ]
-    built = drop_broken_records(built, blocks_to_markdown(req.source_blocks))
+    built = drop_broken_records(built, markdown)
     # Reason: the short pipeline condenses and can lose a spec it cannot build; the same coverage guard as sections mode
     # appends every source sentence no card carries (headings are added below, not guarded) and puts it in source order.
     body = blocks_to_markdown([b for b in req.source_blocks if b.kind != "heading"])

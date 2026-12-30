@@ -588,3 +588,11 @@ def test_a_label_stays_above_a_card_that_holds_part_of_its_line(mode, label, sho
     out = _build(mode, [blk("a", "paragraph", f"{label}\n{shown} {rest}")], [_spec("calloutCard", content=shown)])
     assert _types(out) == ["headlineCard", "calloutCard"]
     assert out[0]["props"]["title"] == label and out[1]["props"]["content"] == f"{shown} {rest}"
+
+
+@BOTH_MODES
+def test_a_section_over_the_size_limit_is_refused(mode):
+    with patch("section_api.MAX_INPUT_CHARS", 50):
+        body = {"mode": mode, "index": 1, "title": "", "source_blocks": [blk("a", "paragraph", "Riders like the new menu. " * 5)]}
+        response = TestClient(app).post("/generate/section", json=body)
+    assert response.status_code == 422 and "limit 50" in response.json()["error"]
