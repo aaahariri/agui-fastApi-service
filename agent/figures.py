@@ -57,7 +57,7 @@ def read_figures(text: str) -> list[Figure]:
     for m in _FIGURE_RE.finditer(text):
         start, end = m.start(), m.end()
         before, after = text[max(0, start - 4):start], text[end:end + 4]
-        if re.search(r"\d\s?-\s?$|\d[/:.,]$", before) or re.match(r"\s?-\s?\d|[/:.,]\d|[A-Za-z]", after):
+        if re.search(r"[\d%]-$|\d\s-\s?$|[\d%][–—]$|\d[/:.,]$", before) or re.match(r"\s?-\s?\d|[–—]\d|[/:.,]\d|[A-Za-z]", after):
             continue
         negative = bool(re.search(r"(?:^|[\s(])-$", before))
         scale = next((n for n, words in _SCALES.items() if m["scale"] and re.fullmatch(words, m["scale"], re.I)), 0)

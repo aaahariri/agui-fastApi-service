@@ -873,3 +873,45 @@ def test_a_hostile_note_does_not_hold_the_service_up():
     added = add_number_cards([], note)
     true_number_cards(added, note)
     assert len(added) == NUMBER_CARDS_MAX_ADDED and time.perf_counter() - start < 5
+
+
+def _number_cards_of(out):
+    return [(c["props"]["title"], c["props"]["value"]) for c in out if c["type"] == "statCard"]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("lines,cards", [
+    (["Clubs: 38", "Staff: 12", "Founded: 2019"], [("Clubs", "38"), ("Staff", "12")]),
+    (["الأندية: 38", "الموظفون: 12", "سنة التأسيس: 2019"], [("الأندية", "38"), ("الموظفون", "12")]),
+    (["Date: 14 May", "Time: 5 pm", "Floor: 3", "Seats: 120", "Price: 99 SAR"], [("Seats", "120"), ("Price", "99 SAR")]),
+    (["الموعد: 14 مايو", "الساعة: 5 مساء", "الدور: 3"], []),
+    (["Room: 12", "Version: 2", "Order number: 123", "Ext: 204"], []),
+    (["Cards: 12 decks", "Load: 5 amps", "Timers: 4", "Pages: 7"], [("Cards", "12 decks"), ("Load", "5 amps"), ("Timers", "4"), ("Pages", "7")]),
+])
+def test_only_amounts_are_made_number_cards_and_the_rest_is_shown_once(mode, lines, cards):
+    out = _build(mode, [blk("a", "paragraph", "\n".join(lines))], [_spec("tldr", content="zz")] if mode == "short" else [])
+    assert _number_cards_of(out) == cards
+    prose = _text([c for c in out if c["type"] != "statCard"])
+    assert [prose.count(line) for line in lines] == [0 if tuple(line.split(": ")) in cards else 1 for line in lines]
+
+
+@BOTH_MODES
+def test_a_step_with_a_figure_is_a_step_only(mode):
+    text = "Step 1: 3 eggs\nStep 2: 5 minutes"
+    out = _build(mode, [blk("a", "paragraph", text)], [_spec("stepCard", step_number=1, title="3 eggs"), _spec("stepCard", step_number=2, title="5 minutes")])
+    assert "statCard" not in _types(out) and _text(out).count("3 eggs") == 1 and _text(out).count("5 minutes") == 1
+
+
+@BOTH_MODES
+def test_a_figure_alone_under_its_heading_is_a_number_card(mode):
+    blocks = [blk("a", "heading", "Revenue", 3), blk("b", "paragraph", "90,000 SAR"), blk("c", "heading", "Clubs", 3), blk("d", "paragraph", "38")]
+    out = _build(mode, blocks, [_spec("statCard", value="90,000 SAR", label="Revenue"), _spec("statCard", value="38", label="Clubs")])
+    assert _types(out) == ["heading", "statCard", "heading", "statCard"] and _text(out).count("Revenue") == 1
+    assert [c["props"]["value"] for c in out if c["type"] == "statCard"] == ["90,000 SAR", "38"]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("line,value", [("Growth is 10–15% this year for us.", "15%"), ("Growth is 10–15% this year for us.", "10"), ("Growth is 10%-15% this year for us.", "10%")])
+def test_half_of_a_range_is_no_figure(mode, line, value):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value=value, label=line)])
+    assert "statCard" not in _types(out) and _text(out).count(line) == 1

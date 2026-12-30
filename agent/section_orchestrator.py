@@ -226,8 +226,8 @@ def _uncovered_text(lines: list[str], leaves: list[str]) -> list[str]:
     if len(lines) > 1 and any(_contains(leaf, _fold(" ".join(lines))) for leaf in leaves):
         return []  # a hard-wrapped paragraph kept whole
     missing_lines = [ln for ln in lines if not _line_covered(ln, leaves)]
-    # Reason: a lone missing label would be appended detached from its paragraph; keep them together.
-    if missing_lines and len(missing_lines) < len(lines) and all(_label_like(ln) for ln in missing_lines):
+    # Reason: a lone missing label would be appended detached from its paragraph; keep them together. A line with a digit is no label.
+    if missing_lines and len(missing_lines) < len(lines) and all(_label_like(ln) and not re.search(r"\d", ln) for ln in missing_lines):
         return [" ".join(lines)]
     # Reason: lines around a covered part (a table typed in the middle of a paragraph) are not neighbours: joined, they would lose their place.
     runs = groupby(lines, key=lambda ln: _line_covered(ln, leaves))
@@ -558,6 +558,15 @@ NUMBER_CARDS_MAX_RUN = 6
 NUMBER_CARDS_MAX_ADDED = 50
 
 
+# "Date: 14 May", "Floor: 3", "Order number: 123": where, when and which one, not an amount.
+_NOT_AMOUNT_RE = re.compile(
+    r"^(?:date|time|room|floor|building|street|page|version|zip|ext|(?:order|room|id) (?:no|number))\b"
+    r"|\d\s?(?:am|pm|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$"
+    r"|^(?:التاريخ|الموعد|الساعة|الدور|الطابق|الشارع|المبنى|الغرفة|رقم)\b"
+    r"|\d\s?(?:يناير|فبراير|مارس|أبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر|ديسمبر|صباحا|مساء)$", re.I,
+)
+
+
 def _is_metric(value: str) -> bool:
     """A figure worth a card of its own, with one word at most after it ("90,000 SAR"): not a year, a code, a phone number or an address."""
     figures = read_figures(value)
@@ -574,7 +583,11 @@ def add_number_cards(components: list[A2UIComponent], body: str) -> list[A2UICom
     shows stays there, and so does a list of more than NUMBER_CARDS_MAX_RUN such lines.
     """
     sentences = [_plain(s) for s in _source_sentences(_TABLE_ROW_RE.sub("", body))]
-    matches = [m if (m := LABELLED_FIGURE_RE.fullmatch(s.rstrip(" .,\u060c"))) and _is_metric(m["value"]) else None for s in sentences]
+    lines = [s.rstrip(" .,\u060c") for s in sentences]
+    matches = [
+        m if (m := LABELLED_FIGURE_RE.fullmatch(line)) and _is_metric(m["value"]) and not _STEP_LABEL_RE.match(line)
+        and not _NOT_AMOUNT_RE.search(_DIACRITICS_RE.sub("", line)) else None for line in lines
+    ]
     shown = [_fold(" ".join(_leaf_strings(c.props))) for c in components if c.type not in _PROSE_FIELDS and c.type != "statCard"]
     cards = [_fold(" ".join(_leaf_strings(c.props))) for c in components if c.type == "statCard"]
     out = list(components)
@@ -649,6 +662,8 @@ def _number_label(label: str, figure: str, n: int, sentences: list[str], keys: l
         if keys[n] in (_fold(f"{label} {figure}"), _fold(f"{figure} {label}")):
             return label, [n]
         return ("", []) if keys[n] in headings else (sentences[n], [n])  # a heading is shown on its own
+    if n and keys[n - 1] in headings:  # the heading component shows the name; the card then drops its copy of it
+        return sentences[n - 1], [n]
     # Reason: a figure alone on its line is named by the short line next to it that the model's label is about.
     near = [
         m for m in (n - 1, n + 1)
