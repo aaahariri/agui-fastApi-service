@@ -282,7 +282,6 @@ Your task is to select and configure the OPTIMAL set of A2UI components to repre
 
 ### Data & Statistics Components
 - **statCard**: Key metrics, KPIs, important numbers
-- **metricRow**: Multiple related metrics in a row
 - **dataTable**: Structured tabular data with headers
 
 ### Content Components
@@ -361,6 +360,8 @@ Use it for what a person said. `quote` = the words said, `author` = every other 
 `value` = only the figure, as written. `label` = the whole sentence it comes from, or the short label next to it. Never send a `value` without a `label`.
 When a sentence has several figures, pick the one that is the finding (a share, a growth rate, a price, a total), not the size of the sample, a year or a count of people asked.
 "A survey of 300 people found that 41% cook daily." has the value "41%".
+Every line that is a label and a figure ("Revenue: 90,000 SAR") is its own statCard: label "Revenue", value "90,000 SAR". Several such lines are several statCards, never one list or one card.
+Every sentence whose point is a share, a growth rate, a price or a total is a statCard, not a calloutCard or a list item. A phone number, a date, a year, a code or an address is never a statCard.
 
 ### figureBlock Props (STRICT SCHEMA)
 
@@ -504,7 +505,7 @@ Group similar-width components together when possible.
 ### Rule 7: Semantic Zones (IMPORTANT)
 Assign each component to a semantic zone for intelligent layout:
 - **"hero"**: Top of page, full-width prominent content. Use for: tldr, headlineCard
-- **"metrics"**: Key statistics and data. Use for: statCard, metricRow
+- **"metrics"**: Key statistics and data. Use for: statCard
 - **"insights"**: Main content area. Use for: keyTakeaways, calloutCard, quoteCard
 - **"content"**: Primary detailed content. Use for: codeBlock, dataTable, stepCard, bulletList, comparisonTable, vsCard, proConItem, timelineEvent, figureBlock
 - **"resources"**: Links and references. Use for: linkPreview, profileCard
@@ -522,7 +523,7 @@ Follow this process:
 
 ### Step 2: Map Content to Components
 - Code blocks → codeBlock
-- Statistics/metrics → statCard, metricRow
+- Statistics/metrics → statCard
 - Links → linkPreview
 - Steps/procedures → stepCard
 - Existing summary/takeaway passages → tldr, keyTakeaways (text copied unchanged)
@@ -538,7 +539,7 @@ Match these content patterns to the BEST component type:
 - Lists of resources/tools with URLs → **linkPreview**
 - Step-by-step instructions → **stepCard**
 - Grouped short items (funding rounds, product launches) → **calloutCard** with grouped content
-- Key statistics in a group → **metricRow** for related metrics together
+- Key statistics in a group → one **statCard** for each; cards next to each other are shown in a row
 - Options compared on the same points (plans, prices, competitors) → **comparisonTable**
 - Bulleted lists → **bulletList**
 
@@ -625,7 +626,6 @@ Return a JSON array of component specifications:
     {{"component_type": "tldr", "zone": "hero", "priority": "high", "props": {{"content": "The document's own summary passage, copied word for word", "width_hint": "full"}}}},
     {{"component_type": "statCard", "zone": "metrics", "priority": "high", "props": {{"width_hint": "third"}}}},
     {{"component_type": "statCard", "zone": "metrics", "priority": "high", "props": {{"width_hint": "third"}}}},
-    {{"component_type": "metricRow", "zone": "metrics", "priority": "medium", "props": {{"width_hint": "full"}}}},
     {{"component_type": "keyTakeaways", "zone": "insights", "priority": "medium", "props": {{"width_hint": "half"}}}},
     {{"component_type": "calloutCard", "zone": "insights", "priority": "medium", "props": {{"width_hint": "half"}}}},
     {{"component_type": "codeBlock", "zone": "content", "priority": "high", "props": {{"width_hint": "full"}}}},

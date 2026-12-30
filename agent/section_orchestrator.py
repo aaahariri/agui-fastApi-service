@@ -53,7 +53,7 @@ SECTION_INSTRUCTIONS = f"""
 
 ### Structure the section into cards (this replaces any earlier "collapse", "1-2 components" or "at least N types" advice)
 Read the section top to bottom. Every line goes into exactly one component, in source order; pick the card by what the text IS:
-- A figure with its label (a number, percentage, currency amount, count) -> statCard: `value` = the figure as written (the finding, not the size of the sample), `label` = the words that describe it.
+- A figure with its label (a number, percentage, currency amount, count) -> one statCard for each: `value` = the figure as written (the finding, not the size of the sample), `label` = the whole sentence, or the short label next to the figure. A line like "Revenue: 90,000 SAR" is always its own statCard, never a list item. A sentence whose point is a share, a growth rate, a price or a total is a statCard, not a calloutCard.
 - A key judgement, verdict, warning or recommendation sentence -> calloutCard: the sentence goes in `content`, the label line directly above it goes in `title`.
 - 3 to 5 short parallel items (a list of strengths, risks, criteria, recommendations; also ranked lists and numbered findings) -> keyTakeaways: one source item per entry in `items`, the label line above as `title`.
 - A numbered list of steps or actions -> stepCard, one per step (any number in a row; not for ranked lists or findings; unnumbered action items or to-dos are not steps; a `-` bullet list is never steps). Nested `-` lines under a numbered step go in that step's `description`, one per line, never in a stepCard of their own. Quotes with a named speaker -> quoteCard. A table -> dataTable.
@@ -183,6 +183,10 @@ def _coverage_leaves(components: list[A2UIComponent]) -> list[str]:
         if component.type in _POSITIONAL_TYPES:
             # Reason: rows typed as text ("Basic | 99" lines) are on the page as the rows of the table.
             records = [" ".join(map(str, row)) for row in [component.props["headers"], *component.props["rows"]]]
+        if component.type == "statCard":
+            # Reason: "Revenue: 90,000 SAR" is on the page as the card's label and its figure, in either order.
+            label, value = str(component.props.get("title") or ""), str(component.props.get("value") or "")
+            records = [f"{label} {value}", f"{value} {label}"]
         leaves.extend(k for text in records if (k := _fold(text)))
     return leaves
 
@@ -537,13 +541,136 @@ def _exact_words(text: str) -> list[str]:
     return [w for token in _plain(text).split() if (w := token.strip(_WORD_EDGE)) and w not in "-\u2013\u2014|"]
 
 
+# A percentage as a note writes it.
+_PERCENT = r"(?:[%\u066a]|per\s?cent\b|\u0628\u0627\u0644\u0645\u0627?\u0626\u0629|\u0641\u064a \u0627\u0644\u0645\u0627?\u0626\u0629)"
+_FIGURE_NUMBER_RE = re.compile(r"\d+(?:[.,\u066b\u066c]\d+)*")
+
+
+def _figure_in(text: str, value: str) -> str | None:
+    """
+    The figure `value` as `text` writes it ("+40%" -> "40 percent"), or None when the text does not have it. A part of a longer
+    number is not it (4% in 14%), and a percentage is found only as a percentage.
+    """
+    plain, value = text.translate(_DIGITS), value.translate(_DIGITS)
+    tokens = value.split()
+    if not tokens:
+        return None
+    before = r"(?<![\d.,\u066b\u066c])" if tokens[0][0].isdigit() else r"(?<!\w)"
+    patterns = [before + r"\s*".join(map(re.escape, tokens)) + r"(?![\w%\u066a]|[.,\u066b\u066c]\d)"]
+    if len(numbers := _FIGURE_NUMBER_RE.findall(value)) == 1:
+        percent = re.search(_PERCENT, value, re.I)
+        suffix = r"\s?" + _PERCENT if percent else r"(?:\s?" + _PERCENT + r"|[A-Za-z]{1,2}\b)?"
+        patterns.append(r"[$\u20ac\u00a3]?(?<![\d.,\u066b\u066c])" + re.escape(numbers[0]) + suffix + r"(?![\d/:-]|[.,\u066b\u066c]\d)")
+    for pattern in patterns:
+        if match := re.search(pattern, plain, re.I):
+            return text[match.start():match.end()].strip()  # digits map one to one, so the positions are the text's own
+    return None
+
+
+def true_number_cards(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
+    """
+    A number card shows a figure of the note, written as the note writes it, under the note's own words: the label next to the
+    figure ("Revenue: 90,000 SAR"), or the whole sentence that has it. A label in other words is replaced by that sentence. The
+    card goes only when the note does not have the figure, or another number card already shows the sentence.
+    """
+    if not any(c.type == "statCard" for c in components):
+        return components
+    headings = {_fold(m.group(2)) for m in _MD_HEADING_RE.finditer(body)}
+    sentences = [_plain(s) for s in _source_sentences(_TABLE_ROW_RE.sub("", body))]
+    keys = [_fold(s) for s in sentences]
+    used: set[int] = set()
+    out: list[A2UIComponent] = []
+    for component in components:
+        if component.type != "statCard":
+            out.append(component)
+            continue
+        p = component.props
+        label, value, unit = (str(p.get(k) or "").strip() for k in ("title", "value", "unit"))
+        words = set(_fold(label).split())
+
+        def figure_of(text: str) -> str | None:
+            return (_figure_in(text, f"{value} {unit}") if unit else None) or _figure_in(text, value)
+
+        found = [(n, figure) for n, sentence in enumerate(sentences) if n not in used and (figure := figure_of(sentence))]
+        # Reason: two sentences can have the same figure; the label's words tell which one the card is about.
+        found.sort(key=lambda hit: -len(words & set(keys[hit[0]].split())))
+        for n, figure in found:
+            own = next((run for text in (label, f"{label} {figure}", f"{figure} {label}")
+                        if (run := _run_from(_fold(text), keys, n)) is not None), None)
+            if own is not None and len(own) > 1 and keys[n] != _fold(figure):
+                own = None  # one card, one sentence: the next one may have a figure of its own
+            if own is None and (keys[n] == _fold(figure) or keys[n] in headings):
+                continue  # the figure alone is no label, and a heading is shown on its own
+            used.update(own or [n])
+            p["value"] = figure
+            if own is None:
+                p["title"] = sentences[n]
+            # Reason: "Revenue: 90,000 SAR" under a big "90,000 SAR" says the figure twice.
+            if name := re.fullmatch(r"(.+?)\s*[:\uff1a]\s*" + re.escape(figure) + r"[.\u060c,]?", str(p["title"])):
+                p["title"] = name[1]
+            p.pop("unit", None)
+            if "change" in p and not _figure_in(sentences[n], f"{abs(p['change']):g}"):
+                del p["change"]
+                p["changeType"] = "neutral"
+            out.append(component)
+            break
+    return out
+
+
+def cut_lines_on_number_cards(components: list[A2UIComponent]) -> list[A2UIComponent]:
+    """Take out of the other cards every sentence and list item that a number card shows; a card left with no text goes."""
+    shown: set[str] = set()
+    for c in components:
+        if c.type == "statCard":
+            label, value = _fold(str(c.props.get("title") or "")), _fold(str(c.props.get("value") or ""))
+            # Reason: a short label ("Revenue") alone is not the line; the label with its figure is.
+            shown |= {label} if _contains(label, value) else {f"{label} {value}", f"{value} {label}"}
+    if not shown:
+        return components
+
+    def cut(value: Any) -> Any:
+        if isinstance(value, str):
+            sentences = _sentences(value)
+            left = [s for s in sentences if _fold(s) not in shown]
+            return value if len(left) == len(sentences) else ("\n" if "\n" in value else " ").join(left)
+        if isinstance(value, dict):
+            return {**value, "text": cut(value["text"])} if isinstance(value.get("text"), str) else value
+        return [new for item in value if (new := cut(item)) == item or any(map(_fold, _leaf_strings(new)))] if isinstance(value, list) else value
+
+    out: list[A2UIComponent] = []
+    for c in components:
+        if fields := [f for f in _PROSE_FIELDS.get(c.type, ()) if c.type != "quoteCard" and c.props.get(f)]:
+            before = {f: c.props[f] for f in fields}
+            after = {f: cut(v) for f, v in before.items()}
+            if after != before:
+                body = [f for f in fields if f != "title"] or fields
+                # Reason: a title above nothing says nothing; gap-fill restores one the source has.
+                if not any(map(_fold, _leaf_strings({f: after[f] for f in body}))):
+                    continue
+                c.props.update(after)
+        out.append(c)
+    return out
+
+
+def _run_from(text: str, keys: list[str], n: int) -> range | None:
+    """The consecutive source sentences that together are this text, when sentence `n` is one of them."""
+    for start in range(max(0, n - 3), n + 1):
+        rest, end = text, start
+        while rest and end < len(keys) and f"{rest} ".startswith(f"{keys[end]} "):
+            rest, end = rest[len(keys[end]) + 1:], end + 1
+        if not rest and end > n:
+            return range(start, end)
+    return None
+
+
 def drop_broken_records(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
     """
     A block that splits a line over its fields (pros and cons, timeline event, comparison table, quote) stays only when its
     records are runs of WHOLE source sentences, word for word and in source order. Otherwise the block goes, and gap-fill shows
     the text. Table headers are the one thing the source may not have: a label of up to MAX_HEADER_WORDS words without a digit.
-    A card that only repeats a kept record goes too. `body` includes the headings, since a sub-heading can be a card's title.
+    A number card keeps the note's figure and words (see true_number_cards). A card that only repeats a kept record goes too. `body` includes the headings, since a sub-heading can be a card's title.
     """
+    components = cut_lines_on_number_cards(true_number_cards(components, body))
     if not any(map(_record_texts, components)):
         return components
     words: list[str] = []
@@ -1448,8 +1575,8 @@ def _hoist_labels(components: list[A2UIComponent], body: str, keys: list[str]) -
     top = -1
     inserts: list[tuple[int, int]] = []  # (index in components, source position of the label)
     for i, component in enumerate(components):
-        if component.type == "heading":
-            continue
+        if component.type in ("heading", "statCard"):
+            continue  # a heading has its own place, and the short line on a number card is the card, not a label
         for n in _component_positions(component, keys):
             if n not in seen and n < top and len(keys[n].split()) < MIN_SUBSTRING_WORDS:
                 at = next(j for j, c in enumerate(components) if any(m > n for m in _component_positions(c, keys)))

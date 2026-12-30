@@ -124,7 +124,7 @@ ROWS = [["Basic", "costs 99 SAR a month", "and covers one branch."], ["Growth", 
 def test_options_described_in_prose_become_a_comparison_table(mode):
     out = _build(mode, [blk("a", "paragraph", PLANS)], [_spec("comparisonTable", headers=["Plan", "Price", "Coverage"], rows=ROWS)])
     assert [(c["type"], c["props"]) for c in out] == [("comparisonTable", {"headers": ["Plan", "Price", "Coverage"], "rows": ROWS})]
-    assert [r["block_id"] for r in out[0]["source"]] == ["a"]
+    assert {r["block_id"] for r in out[0]["source"]} == {"a"}
 
 
 @BOTH_MODES
@@ -596,3 +596,147 @@ def test_a_section_over_the_size_limit_is_refused(mode):
         body = {"mode": mode, "index": 1, "title": "", "source_blocks": [blk("a", "paragraph", "Riders like the new menu. " * 5)]}
         response = TestClient(app).post("/generate/section", json=body)
     assert response.status_code == 422 and "limit 50" in response.json()["error"]
+
+
+# --- a number card says only what the note says ----------------------------------------------------------------------
+
+GROWTH = "Revenue grew by 14% last month in Riyadh."
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("line,value,label,shown", [
+    (GROWTH, "14%", "Growth", "14%"),
+    (GROWTH, "14%", "Revenue grew by 14%", "14%"),
+    (GROWTH, "14%", "lower costs across the board", "14%"),
+    (GROWTH, "+14%", "Growth", "14%"),
+    (GROWTH, "14", "Growth", "14%"),
+    ("Prices went down by 10 percent in May.", "10%", "lower costs", "10 percent"),
+    ("Prices went down by ten percent in May.", "ten percent", "lower costs", "ten percent"),
+    ("We raised $1.2M from two funds.", "1.2 million", "Funding", "$1.2M"),
+    ("يحجز 64% من اللاعبين بالهاتف.", "٦٤٪", "ارتفاع كبير في الطلب", "64%"),
+    ("ارتفعت المبيعات ب14% في مايو.", "14%", "نمو", "14%"),
+    ("ارتفعت المبيعات 14 في المئة هذا العام.", "14%", "نمو", "14 في المئة"),
+])
+def test_a_number_card_with_other_words_takes_the_sentence_of_the_note(mode, line, value, label, shown):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value=value, label=label)])
+    assert _types(out) == ["statCard"]
+    assert (out[0]["props"]["value"], out[0]["props"]["title"]) == (shown, line)
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("line,value", [
+    (GROWTH, "4%"), (GROWTH, "15%"), ("Sales reached 1,250 dollars in one week.", "250 dollars"),
+    ("We asked 10 people in May about it.", "10%"), ("The launch is on 14/05/2026 in Riyadh.", "14 days"),
+])
+def test_a_number_the_note_does_not_have_is_never_shown(mode, line, value):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value=value, label=line)])
+    assert _types(out) == ["bulletList"] and _text(out).count(line) == 1
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("line,value,label", [
+    (GROWTH, "14%", GROWTH),
+    ("Revenue: 90,000 SAR", "90,000 SAR", "Revenue"),
+    ("Revenue: 90,000 SAR", "90,000 SAR", "Revenue: 90,000 SAR"),
+    ("90,000 SAR revenue", "90,000 SAR", "revenue"),
+    ("Revenue | 90,000", "90,000", "Revenue"),
+    ("الإيرادات: 90,000 ريال", "90,000 ريال", "الإيرادات"),
+    ("40% of riders book by phone.", "40%", "of riders book by phone."),
+])
+def test_a_number_card_in_the_words_of_the_note_stands_alone(mode, line, value, label):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value=value, label=label)])
+    assert _types(out) == ["statCard"]
+    assert (out[0]["props"]["value"], out[0]["props"]["title"]) == (value, label.split(":")[0])
+    assert {r["block_id"] for r in out[0]["source"]} == {"a"}
+
+
+@BOTH_MODES
+def test_each_number_card_takes_its_own_sentence(mode):
+    first, second = "Mobile traffic reached 40% of visits.", "Revenue grew by 14% in May."
+    specs = [_spec("statCard", value="40%", label=second), _spec("statCard", value="14%", label="Growth"), _spec("statCard", value="14%", label="Income")]
+    out = _build(mode, [blk("a", "paragraph", f"{first} {second}")], specs)
+    assert [(c["props"]["value"], c["props"]["title"]) for c in out if c["type"] == "statCard"] == [("40%", first), ("14%", second)]
+
+
+@BOTH_MODES
+def test_of_two_sentences_with_the_same_figure_the_card_takes_the_one_its_label_is_about(mode):
+    first, second = "Costs fell by 14% in May.", "Revenue grew by 14% in June."
+    out = _build(mode, [blk("a", "paragraph", f"{first} {second}")], [_spec("statCard", value="14%", label="Revenue growth")])
+    assert [c["props"]["title"] for c in out if c["type"] == "statCard"] == [second]
+    assert [_text(out).count(s) for s in (first, second)] == [1, 1]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("other", [_spec("calloutCard", content=GROWTH), _spec("keyTakeaways", items=[GROWTH]), _spec("bulletList", items=[GROWTH])],
+                         ids=["callout", "takeaways", "list"])
+@pytest.mark.parametrize("card_first", [True, False])
+def test_the_sentence_of_a_number_card_is_not_on_another_card_too(mode, other, card_first):
+    card = _spec("statCard", value="14%", label="Growth")
+    out = _build(mode, [blk("a", "paragraph", GROWTH)], [card, other] if card_first else [other, card])
+    assert _types(out) == ["statCard"] and _text(out).count(GROWTH) == 1
+
+
+@BOTH_MODES
+def test_a_number_card_shows_no_change_the_sentence_does_not_have(mode):
+    line = "Revenue reached 90,000 SAR, up 14% on May."
+    for change, shown in ((14, True), (30, False)):
+        out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value="90,000 SAR", label=line, change=change)])
+        assert _types(out) == ["statCard"] and ("change" in out[0]["props"]) is shown
+
+
+NUMBERS = "Revenue: 90,000 SAR\nActive clubs: 38\nRepeat customers: 62%"
+CARDS = [("Revenue", "90,000 SAR"), ("Active clubs", "38"), ("Repeat customers", "62%")]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("props", [
+    {"items": NUMBERS.split("\n")},
+    {"items": [{"label": line} for line in NUMBERS.split("\n")]},
+    {"metrics": [{"label": label, "value": value} for label, value in CARDS]},
+    {"title": "Our best numbers", "metrics": [{"label": f"Great {label}", "value": value} for label, value in CARDS]},
+], ids=["texts", "labels", "metrics", "own-words"])
+def test_a_row_of_numbers_is_one_number_card_for_each(mode, props):
+    out = _build(mode, [blk("a", "paragraph", NUMBERS)], [_spec("metricRow", **props)])
+    assert [(c["props"]["title"], c["props"]["value"]) for c in out if c["type"] == "statCard"] == CARDS
+    assert set(_types(out)) == {"statCard"} and "Great" not in _text(out) and "best" not in _text(out)
+
+
+@BOTH_MODES
+def test_a_row_that_holds_no_number_shows_the_text(mode):
+    out = _build(mode, [blk("a", "paragraph", GROWTH)], [_spec("metricRow", title="Our best numbers", items=["Growth: strong"])])
+    assert "strong" not in _text(out) and _text(out).count(GROWTH) == 1
+
+
+@BOTH_MODES
+def test_a_number_card_holds_one_sentence(mode):
+    first, second = "Orders grew by 18% after one month.", "We raised $1.2M from two funds."
+    specs = [_spec("statCard", value="18%", label=f"{first} {second}"), _spec("statCard", value="$1.2M", label=second)]
+    out = _build(mode, [blk("a", "paragraph", f"{first} {second}")], specs)
+    assert [(c["type"], c["props"]["value"], c["props"]["title"]) for c in out] == [("statCard", "18%", first), ("statCard", "$1.2M", second)]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("other,left", [
+    (_spec("keyTakeaways", title="Key numbers", items=[*NUMBERS.split("\n"), "The team works from Riyadh every day."]), ["keyTakeaways"]),
+    (_spec("bulletList", items=[*NUMBERS.split("\n"), "The team works from Riyadh every day."]), ["bulletList"]),
+    (_spec("calloutCard", content="Active clubs: 38 The team works from Riyadh every day."), None),
+    (_spec("headlineCard", headline="Active clubs: 38"), None),
+], ids=["takeaways", "list", "callout", "headline"])
+@pytest.mark.parametrize("cards_first", [True, False])
+def test_a_line_on_a_number_card_is_on_no_other_card(mode, other, left, cards_first):
+    cards = [_spec("statCard", value=value, label=label) for label, value in CARDS]
+    out = _build(mode, [blk("a", "paragraph", NUMBERS), blk("b", "paragraph", "The team works from Riyadh every day.")],
+                 [*cards, other] if cards_first else [other, *cards])
+    assert [(c["props"]["title"], c["props"]["value"]) for c in out if c["type"] == "statCard"] == CARDS
+    text = _text(out)
+    assert [text.count(t) for t in ("Revenue", "Active clubs", "Repeat customers", "The team works")] == [1, 1, 1, 1]
+    if left:
+        assert [t for t in _types(out) if t != "statCard"] == left
+
+
+@BOTH_MODES
+def test_a_number_card_is_never_taken_for_the_label_of_a_later_line(mode):
+    again = "Owners choose their hours and players see them at once."
+    out = _build(mode, [blk("a", "paragraph", again), blk("b", "paragraph", NUMBERS), blk("c", "paragraph", again)],
+                 [_spec("calloutCard", content=again), *(_spec("statCard", value=value, label=label) for label, value in CARDS)])
+    assert _text(out).count("Active clubs") == 1 and "headlineCard" not in _types(out)
