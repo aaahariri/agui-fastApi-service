@@ -15,7 +15,7 @@ from functools import partial
 from typing import AsyncGenerator
 import httpx
 from dotenv import load_dotenv
-from section_orchestrator import should_use_section_path, orchestrate_sections, drop_broken_records, name_cards, _contains, _fold, STEP_WORD
+from section_orchestrator import should_use_section_path, orchestrate_sections, drop_broken_records, name_cards, _contains, _fold, LABELLED_FIGURE_RE, STEP_WORD
 
 from a2ui_generator import (
     A2UIComponent,
@@ -620,10 +620,6 @@ def _wrapper_callouts(spec: dict, wrapper: dict) -> tuple[list[dict], list[dict]
     return callout(_text(wrapper.get("title")), head), callout("", _first_text(wrapper, *STEP_EXTRA_KEYS))
 
 
-# "Revenue: 90,000 SAR": a label, a colon and a figure of a few words.
-_LABELLED_FIGURE_RE = re.compile(r"^(?P<label>[^:\uff1a]+)[:\uff1a]\s*(?P<value>(?=\D{0,12}\d)\S+(?:\s+\S+){0,3})$")
-
-
 def _number_cards(props: dict) -> list[dict]:
     """The numbers of a metricRow as statCard props, one card each. A number given as one text is split at its colon."""
     listed = next((v for k in ("metrics", "items", "stats", "values") if isinstance(v := props.get(k), list) and v), None)
@@ -631,7 +627,7 @@ def _number_cards(props: dict) -> list[dict]:
     for metric in listed if listed is not None else [props]:
         card = {**metric} if isinstance(metric, dict) else {"label": _text(metric)}
         label = _first_text(card, "label", "title", "name", "text")
-        if not _text(card.get("value")) and (match := _LABELLED_FIGURE_RE.match(label)):
+        if not _text(card.get("value")) and (match := LABELLED_FIGURE_RE.fullmatch(label)):
             card["value"], label = match["value"], match["label"].strip()
         cards.append({**card, "label": label})
     return cards

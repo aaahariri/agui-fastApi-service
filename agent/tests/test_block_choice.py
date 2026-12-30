@@ -677,11 +677,10 @@ def test_the_sentence_of_a_number_card_is_not_on_another_card_too(mode, other, c
 
 
 @BOTH_MODES
-def test_a_number_card_shows_no_change_the_sentence_does_not_have(mode):
-    line = "Revenue reached 90,000 SAR, up 14% on May."
-    for change, shown in ((14, True), (30, False)):
-        out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value="90,000 SAR", label=line, change=change)])
-        assert _types(out) == ["statCard"] and ("change" in out[0]["props"]) is shown
+def test_a_number_card_shows_no_change_or_trend_of_the_model(mode):
+    line = "Revenue reached 90,000 SAR, down 14% on May."
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value="90,000 SAR", label=line, change=14, trend="up")])
+    assert _types(out) == ["statCard"] and "change" not in out[0]["props"] and out[0]["props"]["changeType"] == "neutral"
 
 
 NUMBERS = "Revenue: 90,000 SAR\nActive clubs: 38\nRepeat customers: 62%"
@@ -740,3 +739,123 @@ def test_a_number_card_is_never_taken_for_the_label_of_a_later_line(mode):
     out = _build(mode, [blk("a", "paragraph", again), blk("b", "paragraph", NUMBERS), blk("c", "paragraph", again)],
                  [_spec("calloutCard", content=again), *(_spec("statCard", value=value, label=label) for label, value in CARDS)])
     assert _text(out).count("Active clubs") == 1 and "headlineCard" not in _types(out)
+
+# --- the figure is the note's figure: its sign, its percent and its scale stay with it ---------------------------------
+
+@BOTH_MODES
+@pytest.mark.parametrize("line,value,shown", [
+    ("Growth moved to -5% in May.", "5%", "-5%"),
+    ("Growth moved to −5% in May.", "-5%", "−5%"),
+    ("تغير النمو إلى -5% في مايو.", "5%", "-5%"),
+    ("Growth fell by 5% in May.", "-5%", "5%"),
+    ("We raised 1.2 million dollars this year.", "1.2M", "1.2 million"),
+    ("We raised 5 billion riyals this year.", "5", "5 billion"),
+    ("جمعنا 5 مليارات ريال هذا العام.", "5", "5 مليارات"),
+    ("The share will be 10-15% next year.", "10-15%", "10-15%"),
+    ("About 1/3 of the riders pay by card.", "1/3", "1/3"),
+    ("The rate is 3.5% this year.", "٣٫٥٪", "3.5%"),
+    ("We have 1,250 members in Riyadh.", "١٬٢٥٠", "1,250"),
+    ("Revenue reached 90,000 SAR in May.", "90000 SAR", "90,000 SAR"),
+    ("Revenue reached 90000 SAR in May.", "90,000 SAR", "90000 SAR"),
+    ("Owners drink two coffees a day at work.", "two coffees a day", "two coffees a day"),
+])
+def test_the_figure_keeps_its_sign_percent_and_scale(mode, line, value, shown):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value=value, label="Growth")])
+    assert [(c["type"], c["props"].get("value"), c["props"].get("title")) for c in out] == [("statCard", shown, line)]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("line,value", [
+    ("We raised 5 billion riyals this year.", "5 million"), ("جمعنا 5 مليارات ريال هذا العام.", "5 ملايين"),
+    ("The share will be 10-15% next year.", "15%"), ("The share will be 10-15% next year.", "10"),
+    ("About 1/3 of the riders pay by card.", "3"), ("Call 050-123-4567 for a booking today.", "4567"),
+    ("The launch is on 2026-05-14 in Riyadh.", "14"), ("The office opens at 8:30 every day.", "30"),
+    ("The riders in Riyadh like the app.", "Riyadh"),
+])
+def test_a_part_of_a_range_date_or_other_number_is_no_figure(mode, line, value):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value=value, label=line)])
+    assert "statCard" not in _types(out) and _text(out).count(line) == 1
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("label,line,value,figure", [("Revenue", "90,000 SAR", "Total revenue", "90,000 SAR"), ("الإيرادات", "90,000 ريال", "إجمالي الإيرادات", "90,000 ريال")])
+def test_a_label_line_above_its_figure_names_the_card(mode, label, line, value, figure):
+    out = _build(mode, [blk("a", "paragraph", f"{label}\n{line}\nClubs\n38")], [_spec("statCard", value=figure, label=value), _spec("statCard", value="38", label="Clubs")])
+    assert [(c["type"], c["props"]["title"], c["props"]["value"]) for c in out] == [("statCard", label, figure), ("statCard", "Clubs", "38")]
+
+
+@BOTH_MODES
+def test_a_line_the_note_has_twice_stays_twice(mode):
+    first, second = ["Revenue: 90,000 SAR", "Clubs: 38 in total"], ["Revenue: 90,000 SAR", "Clubs: 40 in total"]
+    blocks = [blk("a", "heading", "January", 3), blk("b", "paragraph", "\n".join(first)), blk("c", "heading", "February", 3), blk("d", "paragraph", "\n".join(second))]
+    out = _build(mode, blocks, [_spec("statCard", value="90,000 SAR", label="Revenue"), _spec("keyTakeaways", items=first), _spec("keyTakeaways", items=second)])
+    text = _text(out)
+    assert text.count("90,000 SAR") == 2 and text.count("38") == 1 and text.count("40 in total") == 1
+    assert text.index("January") < text.index("90,000 SAR") < text.index("38 in total") < text.index("February") < text.rindex("90,000 SAR") < text.index("40 in total")
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("line,cards", [
+    ("Revenue: 90,000 SAR, clubs: 38, repeat customers: 62%", [("Revenue", "90,000 SAR"), ("clubs", "38"), ("repeat customers", "62%")]),
+    ("الإيرادات: 90,000 ريال، الأندية: 38، العملاء العائدون: 62%", [("الإيرادات", "90,000 ريال"), ("الأندية", "38"), ("العملاء العائدون", "62%")]),
+])
+def test_labelled_figures_on_one_line_are_one_card_each(mode, line, cards):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("statCard", value=value, label=label) for label, value in cards])
+    assert [(c["type"], c["props"]["title"], c["props"]["value"]) for c in out] == [("statCard", *card) for card in cards]
+    prose = _build(mode, [blk("a", "paragraph", line)], [_spec("calloutCard", content=line)])
+    assert [(c["type"], c["props"].get("title"), c["props"].get("value")) for c in prose] == [("statCard", *card) for card in cards]
+
+
+@BOTH_MODES
+def test_a_unit_the_value_already_has_is_not_added_again(mode):
+    specs = [_spec("statCard", value="90,000 SAR", label="Revenue", unit="SAR"), _spec("statCard", value="38", label="Active clubs"), _spec("statCard", value="62", unit="%", label="Repeat customers")]
+    out = _build(mode, [blk("a", "paragraph", NUMBERS)], specs)
+    assert [(c["props"].get("title"), c["props"].get("value")) for c in out] == CARDS
+
+
+@BOTH_MODES
+def test_the_card_takes_the_sentence_that_has_the_figure_as_written(mode):
+    line = "Most owners pay 99 SAR each month."
+    out = _build(mode, [blk("a", "paragraph", "Basic | 99"), blk("b", "paragraph", line)], [_spec("statCard", value="99 SAR", label="Price")])
+    assert [(c["props"]["value"], c["props"]["title"]) for c in out if c["type"] == "statCard"] == [("99 SAR", line)]
+    assert _text(out).count("Basic") == 1
+
+
+@BOTH_MODES
+def test_the_same_number_line_under_two_headings_is_a_card_under_each(mode):
+    blocks = [blk("a", "heading", "January", 3), blk("b", "paragraph", "Revenue: 90,000 SAR\nClubs: 38"), blk("c", "heading", "February", 3), blk("d", "paragraph", "Revenue: 90,000 SAR\nClubs: 40")]
+    out = _build(mode, blocks, [_spec("statCard", value=v, label=l) for l, v in (("Revenue", "90,000 SAR"), ("Clubs", "38"), ("Revenue", "90,000 SAR"), ("Clubs", "40"))])
+    assert [c["props"].get("text") or (c["props"]["title"], c["props"]["value"]) for c in out] == [
+        "January", ("Revenue", "90,000 SAR"), ("Clubs", "38"), "February", ("Revenue", "90,000 SAR"), ("Clubs", "40")]
+
+
+# --- a line that is a label and a figure is a number card, whatever card the model picks --------------------------------
+
+@BOTH_MODES
+@pytest.mark.parametrize("kind", ["paragraph", "bulletList"])
+@pytest.mark.parametrize("specs", [
+    [("keyTakeaways", {"items": NUMBERS.split("\n")})],
+    [("statCard", {"value": "90,000 SAR", "label": "Revenue"}), ("keyTakeaways", {"items": NUMBERS.split("\n")[1:]})],
+    [("bulletList", {"items": [{"text": line} for line in NUMBERS.split("\n")]})],
+    [("calloutCard", {"content": NUMBERS})],
+    [("tldr", {"content": NUMBERS.split("\n")[0]})],
+])
+def test_every_labelled_figure_is_a_number_card(mode, specs, kind):
+    out = _build(mode, [blk("a", kind, NUMBERS)], [_spec(t, **p) for t, p in specs])
+    assert [(c["type"], c["props"].get("title"), c["props"].get("value")) for c in out] == [("statCard", *card) for card in CARDS]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("line", ["Phone: 0501234567", "Phone: +966 50 123 4567", "Zip code: 11564", "Opened in: 2019", "Date: 2026-05-14", "Opens at: 8:30", "Address: 14 King Road", "الرمز البريدي: 11564", "سنة التأسيس: ٢٠١٩"])
+def test_a_phone_date_year_or_code_line_is_not_made_a_number_card(mode, line):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("calloutCard", content=line)])
+    assert "statCard" not in _types(out) and _text(out).count(line.split(":")[0]) == 1
+
+
+@BOTH_MODES
+def test_labelled_figures_in_a_table_or_a_long_list_stay_there(mode):
+    table = _build(mode, [blk("a", "paragraph", NUMBERS)], [_spec("dataTable", headers=["Metric", "Value"], rows=[list(card) for card in CARDS])])
+    assert _types(table) == ["dataTable"]
+    lines = [f"Branch number {n}: {n} SAR" for n in range(11, 20)]
+    long = _build(mode, [blk("a", "bulletList", "\n".join(lines))], [_spec("keyTakeaways", items=lines)])
+    assert "statCard" not in _types(long) and all(_text(long).count(line) == 1 for line in lines)

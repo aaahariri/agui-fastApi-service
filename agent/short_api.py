@@ -20,9 +20,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 import llm_orchestrator
+from figures import PERCENT, read_figures
 from logger import logger
 from section_api import serve
-from section_orchestrator import _DIACRITICS_RE, _DIGITS
+from section_orchestrator import MAX_INPUT_CHARS, InputTooLongError, _DIACRITICS_RE, _DIGITS
 
 # A short may run over its budget by max(OVERSHOOT_MIN_CHARS, OVERSHOOT_SHARE of the budget) per field or item.
 # Reason: the client has overflow steps for a small overshoot, so it is not worth losing the whole short.
@@ -89,14 +90,30 @@ def _numbers(text: str) -> set[str]:
     return set(_NUMBER_RE.findall(text.translate(_DIGITS).translate(_SEPARATORS)))
 
 
+def _signed_figures(text: str) -> set[tuple]:
+    return {(f.number, f.percent, f.scale, f.negative) for f in read_figures(text)}
+
+
+def _worded_percents(text: str) -> set[str]:
+    """The word before each percentage that has no digits ("fifty percent")."""
+    return {m[1].casefold() for m in re.finditer(rf"([^\W\d]+)\s(?:{PERCENT})", _DIACRITICS_RE.sub("", text), re.I)}
+
+
 def _digit_scripts(text: str) -> set[str]:
     return {name for name, pattern in _DIGIT_SCRIPTS if pattern.search(text)}
 
 
 def check_numbers(short: str, full: str) -> str | None:
-    """Every number in the short is a whole number of the full text (digits folded), written in a digit script it uses."""
+    """
+    Every number in the short is a whole number of the full text (digits folded), written in a digit script it uses, and every
+    figure keeps the sign, percent and scale it has there ("-5%" is not "5%", "3 billion" is not "3 million").
+    """
     if extra := _numbers(short) - _numbers(full):
         return f"{len(extra)} number(s) not in the full text"
+    if extra := _signed_figures(short) - _signed_figures(full):
+        return f"{len(extra)} figure(s) with another sign, percent or scale"
+    if extra := _worded_percents(short) - _worded_percents(full):
+        return f"{len(extra)} percentage(s) in words not in the full text"
     if _digit_scripts(short) - _digit_scripts(full):
         return "digit script changed"
     return None
@@ -287,12 +304,15 @@ async def shorten(req: ShortRequest) -> dict:
             work[component.id] = (component.type, fields)
         else:
             rejected[component.id] = "nothing over budget"
+    size = sum(len(part) for _, fields in work.values() for text, _ in fields.values() for part in ([text] if isinstance(text, str) else text))
+    if size > MAX_INPUT_CHARS:
+        raise InputTooLongError(f"Text is {size} chars (limit {MAX_INPUT_CHARS}); send fewer components.")
     short: dict[str, dict[str, Text]] = {}
     if work:
         model = os.getenv("SHORT_MODEL") or os.getenv("COMPONENT_MODEL")
         # Reason: looked up on the module at call time so the backend switch (Codex locally) and test fakes apply.
         response = await llm_orchestrator.call_llm(
-            build_prompt(req.lang, work), SHORT_SYSTEM_PROMPT, max_tokens=8000, temperature=0.3,
+            build_prompt(req.lang, work), SHORT_SYSTEM_PROMPT, max_tokens=16000, temperature=0.3,
             **({"model": model} if model else {}),
         )
         parsed = llm_orchestrator.extract_json_from_response(response)

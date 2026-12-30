@@ -1,5 +1,6 @@
 """POST /generate/short: shorter text per component, checked in code; a failed check means no short for that block."""
 
+import asyncio
 import json
 from unittest.mock import patch
 
@@ -51,7 +52,7 @@ def test_numbers_fold_arabic_indic_digits():
     assert check_numbers("نمو ٢٥٪ في ٢٠٢٥", AR_FULL) is None
     assert check_numbers("2025", "عام 2025") is None
     # A decimal written with the Arabic decimal separator is one number.
-    assert check_numbers("٣٫٥", "نسبة ٣٫٥ مليون") is None
+    assert check_numbers("٣٫٥ مليون", "نسبة ٣٫٥ مليون") is None
 
 
 def test_number_not_in_full_text_is_rejected():
@@ -274,3 +275,35 @@ def test_model_failure_is_retryable(monkeypatch):
 def test_body_over_the_cap_is_rejected():
     response = TestClient(app).post("/generate/short", content=b" " * 1_000_001, headers={"content-type": "application/json"})
     assert response.status_code == 413
+
+
+# --- a figure keeps its sign, percent and scale ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("short,full", [
+    ("Revenue grew by 2025% in Riyadh", "Revenue grew 25% during 2025 in Riyadh and Jeddah"),
+    ("Revenue grew 25 million in 2025", "Revenue grew 25% during 2025 in Riyadh and Jeddah"),
+    ("We raised 3 million", "We raised 3 billion riyals from two funds this year"),
+    ("Growth is 5%", "Growth moved to -5% in the month of May this year"),
+    ("ارتفعت المبيعات -٢٥٪", "ارتفعت المبيعات بنسبة ٢٥٪ خلال هذا العام"),
+    ("ارتفعت المبيعات خمسين بالمئة عام ٢٠٢٥", "ارتفعت المبيعات بنسبة ٢٥٪ خلال عام ٢٠٢٥"),
+])
+def test_a_figure_with_another_sign_percent_or_scale_is_rejected(short, full):
+    assert short_api.check_numbers(short, full)
+
+
+@pytest.mark.parametrize("short,full", [
+    ("Revenue grew 25% in 2025", "Revenue grew 25 percent during 2025 in Riyadh and Jeddah"),
+    ("We raised $1.2M", "We raised 1.2 million dollars from two funds this year"),
+    ("طلب 64% تقريرا", "وطلب 64% منهم تقريرا أسبوعيا"),
+])
+def test_the_same_figure_written_another_way_passes(short, full):
+    assert short_api.check_numbers(short, full) is None
+
+
+def test_too_much_text_is_refused_before_the_model_is_called(monkeypatch):
+    async def never(*_a, **_k):
+        raise AssertionError("model called")
+    monkeypatch.setattr(short_api.llm_orchestrator, "call_llm", never)
+    req = short_api.ShortRequest(lang="en", components=[{"id": "a", "type": "calloutCard", "props": {"content": "word " * 30000}}], budgets={"calloutCard": {"content": 100}})
+    with pytest.raises(short_api.InputTooLongError):
+        asyncio.run(short_api.shorten(req))

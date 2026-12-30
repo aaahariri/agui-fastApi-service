@@ -21,10 +21,12 @@ property of the pipeline instead of a prompt hope:
 
 import asyncio
 import re
+from collections import Counter
 from itertools import groupby
 from typing import Any, AsyncGenerator, Awaitable, Callable
 
 from a2ui_generator import A2UIComponent
+from figures import find_figure, read_figures
 from logger import logger
 from prompts import VERBATIM_COPY_RULE
 
@@ -140,8 +142,17 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.\u061f?!\u061b;])\s+|\n+")
 _CLAUSE_SPLIT_RE = re.compile(r"[.\u061f?!\u060c,\u061b;:]+(?=\s|$)|\n+")
 
 
+# "Revenue: 90,000 SAR": a label, a colon and a figure of a few words.
+LABELLED_FIGURE_RE = re.compile(r"(?P<label>[^:\uff1a]{1,60})[:\uff1a]\s*(?P<value>(?=\D{0,12}\d)[^\s:]+(?:\s[^\s:]+){0,3})")
+
+
 def _sentences(text: str) -> list[str]:
-    return [s for s in (p.strip() for p in _SENTENCE_SPLIT_RE.split(text)) if _fold(s)]
+    out: list[str] = []
+    for sentence in (p.strip() for p in _SENTENCE_SPLIT_RE.split(text)):
+        # Reason: "Revenue: 90,000 SAR, clubs: 38" says one thing per part, like two lines.
+        parts = re.split(r"(?<=[,\u060c])\s+", sentence) if sentence.count(":") > 1 else [sentence]
+        out += parts if all(LABELLED_FIGURE_RE.fullmatch(p) for p in parts) else [sentence]
+    return [s for s in out if _fold(s)]
 
 
 def _record_texts(component: A2UIComponent) -> list[str]:
@@ -541,30 +552,46 @@ def _exact_words(text: str) -> list[str]:
     return [w for token in _plain(text).split() if (w := token.strip(_WORD_EDGE)) and w not in "-\u2013\u2014|"]
 
 
-# A percentage as a note writes it.
-_PERCENT = r"(?:[%\u066a]|per\s?cent\b|\u0628\u0627\u0644\u0645\u0627?\u0626\u0629|\u0641\u064a \u0627\u0644\u0645\u0627?\u0626\u0629)"
-_FIGURE_NUMBER_RE = re.compile(r"\d+(?:[.,\u066b\u066c]\d+)*")
+# A longer list of labelled figures reads better as the list it is.
+NUMBER_CARDS_MAX_RUN = 6
 
 
-def _figure_in(text: str, value: str) -> str | None:
+def _is_metric(value: str) -> bool:
+    """A figure worth a card of its own, with one word at most after it ("90,000 SAR"): not a year, a code, a phone number or an address."""
+    figures = read_figures(value)
+    if len(figures) != 1 or value[:figures[0].start].strip() or len(value[figures[0].end:].split()) > 1:
+        return False
+    # Reason: a bare "2019", "11564" or "050..." is a year, a code or a phone number; "90,000", "38" and "1500 SAR" are amounts.
+    return not re.fullmatch(r"\+?(?:0\d+|\d{4,})[.]?", value.strip())
+
+
+def add_number_cards(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
     """
-    The figure `value` as `text` writes it ("+40%" -> "40 percent"), or None when the text does not have it. A part of a longer
-    number is not it (4% in 14%), and a percentage is found only as a percentage.
+    Every line of the note that is a label and a figure ("Active clubs: 38") gets its number card, also when the model put it in a
+    list or left it out: the choice of the card does not depend on the run. A line a table, a step or another block already
+    shows stays there, and so does a list of more than NUMBER_CARDS_MAX_RUN such lines.
     """
-    plain, value = text.translate(_DIGITS), value.translate(_DIGITS)
-    tokens = value.split()
-    if not tokens:
-        return None
-    before = r"(?<![\d.,\u066b\u066c])" if tokens[0][0].isdigit() else r"(?<!\w)"
-    patterns = [before + r"\s*".join(map(re.escape, tokens)) + r"(?![\w%\u066a]|[.,\u066b\u066c]\d)"]
-    if len(numbers := _FIGURE_NUMBER_RE.findall(value)) == 1:
-        percent = re.search(_PERCENT, value, re.I)
-        suffix = r"\s?" + _PERCENT if percent else r"(?:\s?" + _PERCENT + r"|[A-Za-z]{1,2}\b)?"
-        patterns.append(r"[$\u20ac\u00a3]?(?<![\d.,\u066b\u066c])" + re.escape(numbers[0]) + suffix + r"(?![\d/:-]|[.,\u066b\u066c]\d)")
-    for pattern in patterns:
-        if match := re.search(pattern, plain, re.I):
-            return text[match.start():match.end()].strip()  # digits map one to one, so the positions are the text's own
-    return None
+    sentences = [_plain(s) for s in _source_sentences(_TABLE_ROW_RE.sub("", body))]
+    matches = [m if (m := LABELLED_FIGURE_RE.fullmatch(s.rstrip(" .,\u060c"))) and _is_metric(m["value"]) else None for s in sentences]
+    shown = [_fold(" ".join(_leaf_strings(c.props))) for c in components if c.type not in _PROSE_FIELDS and c.type != "statCard"]
+    cards = [_fold(" ".join(_leaf_strings(c.props))) for c in components if c.type == "statCard"]
+    out = list(components)
+    for is_line, run in groupby(matches, key=bool):
+        lines = list(run)
+        if not is_line or len(lines) > NUMBER_CARDS_MAX_RUN:
+            continue
+        for m in lines:
+            label, value = m["label"].strip(), m["value"].strip()
+            line = (_fold(f"{label} {value}"), _fold(f"{value} {label}"))
+            if any(_contains(text, words) for text in shown for words in line):
+                continue
+            # Reason: one card is one copy of the line; a line the note has twice gets a second card.
+            card = next((text for text in cards if any(_contains(text, words) for words in line)), None)
+            if card is not None:
+                cards.remove(card)
+                continue
+            out.append(A2UIComponent(type="statCard", id=f"number-{len(out)}", props={"title": label, "value": value, "changeType": "neutral", "highlight": False}, zone="metrics"))
+    return out
 
 
 def true_number_cards(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
@@ -578,6 +605,7 @@ def true_number_cards(components: list[A2UIComponent], body: str) -> list[A2UICo
     headings = {_fold(m.group(2)) for m in _MD_HEADING_RE.finditer(body)}
     sentences = [_plain(s) for s in _source_sentences(_TABLE_ROW_RE.sub("", body))]
     keys = [_fold(s) for s in sentences]
+    figures = [read_figures(s) for s in sentences]
     used: set[int] = set()
     out: list[A2UIComponent] = []
     for component in components:
@@ -586,52 +614,73 @@ def true_number_cards(components: list[A2UIComponent], body: str) -> list[A2UICo
             continue
         p = component.props
         label, value, unit = (str(p.get(k) or "").strip() for k in ("title", "value", "unit"))
+        if unit and _fold(unit) not in _fold(value).split() and unit not in value:
+            value = f"{value} {unit}" if unit != "%" else f"{value}%"
         words = set(_fold(label).split())
-
-        def figure_of(text: str) -> str | None:
-            return (_figure_in(text, f"{value} {unit}") if unit else None) or _figure_in(text, value)
-
-        found = [(n, figure) for n, sentence in enumerate(sentences) if n not in used and (figure := figure_of(sentence))]
-        # Reason: two sentences can have the same figure; the label's words tell which one the card is about.
-        found.sort(key=lambda hit: -len(words & set(keys[hit[0]].split())))
-        for n, figure in found:
-            own = next((run for text in (label, f"{label} {figure}", f"{figure} {label}")
-                        if (run := _run_from(_fold(text), keys, n)) is not None), None)
-            if own is not None and len(own) > 1 and keys[n] != _fold(figure):
-                own = None  # one card, one sentence: the next one may have a figure of its own
-            if own is None and (keys[n] == _fold(figure) or keys[n] in headings):
-                continue  # the figure alone is no label, and a heading is shown on its own
-            used.update(own or [n])
-            p["value"] = figure
-            if own is None:
-                p["title"] = sentences[n]
-            # Reason: "Revenue: 90,000 SAR" under a big "90,000 SAR" says the figure twice.
-            if name := re.fullmatch(r"(.+?)\s*[:\uff1a]\s*" + re.escape(figure) + r"[.\u060c,]?", str(p["title"])):
-                p["title"] = name[1]
-            p.pop("unit", None)
-            if "change" in p and not _figure_in(sentences[n], f"{abs(p['change']):g}"):
-                del p["change"]
-                p["changeType"] = "neutral"
+        found = [(n, *hit) for n, sentence in enumerate(sentences) if n not in used and (hit := find_figure(sentence, value, figures[n]))]
+        # Reason: two sentences can have the same number: first the one that writes it as the card does, then the one the label is about.
+        found.sort(key=lambda hit: (not hit[2], -len(words & set(keys[hit[0]].split()))))
+        for n, figure, _ in found:
+            title, lines = _number_label(label, figure, n, sentences, keys, headings, used)
+            if not title:
+                continue
+            used.update(lines)
+            # Reason: a change or a trend is the model's reading; the sentence says it.
+            component.props = {**{k: v for k, v in p.items() if k not in ("unit", "change")}, "title": title, "value": figure, "changeType": "neutral"}
             out.append(component)
             break
     return out
 
 
-def cut_lines_on_number_cards(components: list[A2UIComponent]) -> list[A2UIComponent]:
-    """Take out of the other cards every sentence and list item that a number card shows; a card left with no text goes."""
-    shown: set[str] = set()
+def _number_label(label: str, figure: str, n: int, sentences: list[str], keys: list[str], headings: set[str], used: set[int]) -> tuple[str, list[int]]:
+    """The note's words for the figure in sentence `n`, and the source sentences the card then shows; no words when it has none."""
+    if keys[n] != _fold(figure):
+        name = sentences[n].rstrip(" .,\u060c\u061b;").removesuffix(figure).rstrip()
+        if name.endswith((":", "\uff1a")):  # "Revenue: 90,000 SAR" under a big "90,000 SAR" says the figure twice
+            return name[:-1].rstrip(), [n]
+        if keys[n] in (_fold(f"{label} {figure}"), _fold(f"{figure} {label}")):
+            return label, [n]
+        return ("", []) if keys[n] in headings else (sentences[n], [n])  # a heading is shown on its own
+    # Reason: a figure alone on its line is named by the short line next to it that the model's label is about.
+    near = [
+        m for m in (n - 1, n + 1)
+        if 0 <= m < len(keys) and m not in used and not re.search(r"\d", keys[m]) and keys[m] not in headings
+        and (_fold(label) == keys[m] or (_label_like(sentences[m]) and set(_fold(label).split()) & set(keys[m].split())))
+    ]
+    return (strip_label_colon(sentences[near[0]]), [near[0], n]) if len(near) == 1 else ("", [])
+
+
+def cut_lines_on_number_cards(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
+    """
+    Take out of the other cards the sentences and list items that a number card shows; a card left with no text goes. A line the
+    note has more than once stays as often as the note has it: the first copies go.
+    """
+    shown: Counter[str] = Counter()
     for c in components:
         if c.type == "statCard":
             label, value = _fold(str(c.props.get("title") or "")), _fold(str(c.props.get("value") or ""))
             # Reason: a short label ("Revenue") alone is not the line; the label with its figure is.
-            shown |= {label} if _contains(label, value) else {f"{label} {value}", f"{value} {label}"}
+            shown.update([label] if _contains(label, value) else {f"{label} {value}", f"{value} {label}"})
     if not shown:
         return components
+    others = Counter(
+        _fold(s) for c in components if c.type != "quoteCard" for f in _PROSE_FIELDS.get(c.type, ())
+        for text in _leaf_strings(c.props.get(f)) for s in _sentences(text)
+    )
+    keys = _source_sentence_keys(body)
+    surplus = {line: others[line] - max(0, keys.count(line) - cards) for line, cards in shown.items()}
+
+    def is_copy(sentence: str) -> bool:
+        line = _fold(sentence)
+        if surplus.get(line, 0) <= 0:
+            return False
+        surplus[line] -= 1
+        return True
 
     def cut(value: Any) -> Any:
         if isinstance(value, str):
             sentences = _sentences(value)
-            left = [s for s in sentences if _fold(s) not in shown]
+            left = [s for s in sentences if not is_copy(s)]
             return value if len(left) == len(sentences) else ("\n" if "\n" in value else " ").join(left)
         if isinstance(value, dict):
             return {**value, "text": cut(value["text"])} if isinstance(value.get("text"), str) else value
@@ -652,17 +701,6 @@ def cut_lines_on_number_cards(components: list[A2UIComponent]) -> list[A2UICompo
     return out
 
 
-def _run_from(text: str, keys: list[str], n: int) -> range | None:
-    """The consecutive source sentences that together are this text, when sentence `n` is one of them."""
-    for start in range(max(0, n - 3), n + 1):
-        rest, end = text, start
-        while rest and end < len(keys) and f"{rest} ".startswith(f"{keys[end]} "):
-            rest, end = rest[len(keys[end]) + 1:], end + 1
-        if not rest and end > n:
-            return range(start, end)
-    return None
-
-
 def drop_broken_records(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
     """
     A block that splits a line over its fields (pros and cons, timeline event, comparison table, quote) stays only when its
@@ -670,7 +708,7 @@ def drop_broken_records(components: list[A2UIComponent], body: str) -> list[A2UI
     the text. Table headers are the one thing the source may not have: a label of up to MAX_HEADER_WORDS words without a digit.
     A number card keeps the note's figure and words (see true_number_cards). A card that only repeats a kept record goes too. `body` includes the headings, since a sub-heading can be a card's title.
     """
-    components = cut_lines_on_number_cards(true_number_cards(components, body))
+    components = cut_lines_on_number_cards(true_number_cards(components, body), body)
     if not any(map(_record_texts, components)):
         return components
     words: list[str] = []
@@ -931,8 +969,9 @@ def dedupe_repeated_titles(components: list[A2UIComponent], body: str) -> list[A
 
     first: A2UIComponent | None = None  # the card that carries the title of the current repeat run
     for component in components:
-        # Reason: these cards need their title: two events can hold the same words, and an untitled side gets a name of its own.
-        title = None if component.type in _NAMED_BY_HEADING else component.props.get("title")
+        # Reason: these cards need their title: two events can hold the same words, an untitled side gets a name of its own, and a
+        # number without its label says nothing.
+        title = None if component.type in (*_NAMED_BY_HEADING, "statCard") else component.props.get("title")
         key = _fold(title) if isinstance(title, str) else ""
         if key and first is not None and key == _fold(first.props["title"]):
             at = item_of(component)
@@ -1511,6 +1550,39 @@ def _sort_key(positions: list[int], keys: list[str]) -> int | None:
     return min(sentences or positions, default=None)
 
 
+def _own_positions(found: list[list[int]], keys: list[str]) -> list[list[int]]:
+    """
+    One place for each line of a card, when the note has the line more than once: the copy nearest to the card's other lines,
+    or, for a card with no other line, the next copy no card has. `found` = the positions of each card.
+    """
+    copies = Counter(keys)
+    if len(copies) == len(keys):
+        return found
+    out = [list(positions) for positions in found]
+    taken: set[int] = set()
+    alone: list[int] = []
+    for i, positions in enumerate(found):
+        single = [n for n in positions if copies[keys[n]] == 1]
+        if not single:
+            alone.append(i)
+            continue
+        nearest: dict[str, int] = {}
+        for n in positions:
+            best = nearest.get(keys[n])
+            if best is None or abs(n - single[0]) < abs(best - single[0]):
+                nearest[keys[n]] = n
+        out[i] = sorted(nearest.values())
+        taken.update(out[i])
+    for i in alone:
+        first: dict[str, int] = {}
+        for n in found[i]:
+            if keys[n] not in first or (first[keys[n]] in taken and n not in taken):
+                first[keys[n]] = n
+        out[i] = sorted(first.values())
+        taken.update(out[i])
+    return out
+
+
 def order_by_source(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
     """
     Final order = source order. Each component sits at the source position of the first sentence it carries;
@@ -1521,6 +1593,7 @@ def order_by_source(components: list[A2UIComponent], body: str) -> list[A2UIComp
     """
     keys = _source_sentence_keys(body)
     ranked: list[tuple[int, int, A2UIComponent, int]] = []  # (position, tie-break, component, origin)
+    split: list[tuple[int, A2UIComponent]] = []
     last = -1
     placed_headings: set[int] = set()
     for origin, component in enumerate(components):
@@ -1532,20 +1605,22 @@ def order_by_source(components: list[A2UIComponent], body: str) -> list[A2UIComp
             ]
         else:
             pieces = [component]
-        for piece in pieces:
-            position = _sort_key(_component_positions(piece, keys), keys)
-            if piece.type == "heading":
-                # Reason: a heading whose line is in the body (a sub-heading) sits at that line; the section heading is not in it and goes first.
-                key = _fold(str(piece.props.get("text", "")))
-                at = next((n for n, k in enumerate(keys) if k == key and n not in placed_headings), None)
-                position = -1 if at is None else at
-                if at is not None:
-                    placed_headings.add(at)
-            elif position is None:
-                position = last
-            else:
-                last = position
-            ranked.append((position, len(ranked), piece, origin))
+        split += [(origin, piece) for piece in pieces]
+    places = _own_positions([_component_positions(piece, keys) for _, piece in split], keys)
+    for (origin, piece), positions in zip(split, places):
+        position = _sort_key(positions, keys)
+        if piece.type == "heading":
+            # Reason: a heading whose line is in the body (a sub-heading) sits at that line; the section heading is not in it and goes first.
+            key = _fold(str(piece.props.get("text", "")))
+            at = next((n for n, k in enumerate(keys) if k == key and n not in placed_headings), None)
+            position = -1 if at is None else at
+            if at is not None:
+                placed_headings.add(at)
+        elif position is None:
+            position = last
+        else:
+            last = position
+        ranked.append((position, len(ranked), piece, origin))
     ranked.sort(key=lambda u: (u[0], u[1]))
     out = _merge_pieces(ranked)
     return _hoist_labels(out, body, keys)
@@ -1632,7 +1707,7 @@ async def _build_section(
     # mode: the model sees them for context, every content pass runs on the text without them, and their copies are stripped in code.
     inner = [(len(m.group(1)), m.group(2).strip()) for m in _MD_HEADING_RE.finditer(body) if _fold(m.group(2))]
     prose = _MD_HEADING_RE.sub("", body) if inner else body
-    built = restore_step_labels(snap_near_copies(drop_broken_records(built, body), prose), prose)
+    built = restore_step_labels(snap_near_copies(drop_broken_records(add_number_cards(built, body), body), prose), prose)
     built = place_partial_lines(prose, snap_to_source(drop_untraceable_components(built, prose), prose))
     built = strip_heading_copies(built, [text for _, text in inner], prose)
     gap_filled = drop_empty_components([*built, *coverage_components(prose, built)])

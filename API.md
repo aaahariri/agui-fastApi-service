@@ -319,14 +319,14 @@ Visible characters are counted after removing Arabic tashkeel and tatweel and co
 | Check | Rule |
 |-------|------|
 | Form | Not empty; no em dash (`—`), no en dash (`–`), no ellipsis (`…` or `...`) |
-| Numbers | Every number in the short is a whole number of the full text, compared with Arabic-Indic digits folded to Latin; the short uses no digit script the full text does not use |
+| Numbers | Every number in the short is a whole number of the full text, compared with Arabic-Indic digits folded to Latin; the short uses no digit script the full text does not use. Every figure keeps its sign, percent and scale, and a percentage in words is one of the full text |
 | Figures | A full text that contains numbers keeps at least one of them (for a list, at least one across all items); a short that drops all of them is rejected |
 | Latin and digit tokens | When the full text is mostly Arabic, every run of Latin letters or digits in the short is a whole run of the full text. When it is mostly Latin (English), only names and codes are checked: runs with a digit, ALL-CAPS tokens of 2 or more letters, and capitalized words that do not start a sentence. Ordinary English words may be paraphrased |
 | Script | The short is in the full text's main script: at least 30% Arabic letters when the full text is mostly Arabic, at most 70% when it is mostly Latin |
 | Length | Each string (each item of a list) is within its budget plus a tolerance of max(2 characters, 5% of the budget), and the field is at most 85% of the full text's visible length (at least 15% shorter; for a list, summed over its items). The client handles a small overshoot with its overflow steps |
 | Shape | The model returned the component as an object with exactly the fields sent, each of the same type (string or list) |
 
-Fusha and Arabic proper names cannot be checked in code; the prompt asks for them.
+Fusha, Arabic proper names and the direction or subject of a figure ("costs grew 25%" for "revenue grew 25%") cannot be checked in code; the prompt asks for them.
 
 ### Model
 
@@ -341,7 +341,7 @@ Same body shape as `/generate/plan`.
 | 400 | Malformed JSON, or a non-numeric `Content-Length` | No |
 | 401 | Missing or wrong API key | No |
 | 413 | Request body over 1,000,000 bytes | No |
-| 422 | Invalid body (unknown `lang`, empty or over 100 `components`, duplicate ids, a budget outside 1 to 5000, a budget for `value`) | No |
+| 422 | Invalid body (unknown `lang`, empty or over 100 `components`, duplicate ids, a budget outside 1 to 5000, a budget for `value`), or over 120,000 characters of text to shorten | No |
 | 500 | The model call failed | Yes |
 
 Model output that is not valid JSON is not an error: every sent component is listed in `rejected`. The request writes one `[usage] endpoint=/generate/short` log line, as above.

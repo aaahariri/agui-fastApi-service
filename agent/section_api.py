@@ -8,6 +8,7 @@ components with section-scoped ids (`s{n}-{k}`), row groups (`s{n}-row-{r}`) and
 
 import asyncio
 import json
+from collections import Counter
 from functools import partial
 from typing import Annotated, Awaitable, Callable, Literal, TypeVar
 
@@ -27,6 +28,8 @@ from section_orchestrator import (
     PSEUDO_MIN_CHARS,
     InputTooLongError,
     _build_section,
+    _contains,
+    add_number_cards,
     clean_component,
     coverage_components,
     drop_broken_records,
@@ -251,7 +254,7 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
         clean_component(A2UIComponent(type=c["type"], id=c["id"], props=c["props"], layout=c.get("layout"), zone=c.get("zone")))
         for c in state.components
     ]
-    built = drop_broken_records(built, markdown)
+    built = drop_broken_records(add_number_cards(built, markdown), markdown)
     # Reason: the short pipeline condenses and can lose a spec it cannot build; the same coverage guard as sections mode
     # appends every source sentence no card carries (headings are added below, not guarded) and puts it in source order.
     body = blocks_to_markdown([b for b in req.source_blocks if b.kind != "heading"])
@@ -290,8 +293,15 @@ def with_source_headings(components: list[A2UIComponent], blocks: list[SourceBlo
     ]
     out: list[A2UIComponent] = []
     position = -1
+    repeated: Counter[str] = Counter()
     for component in components:
         found = [index[r.block_id] for r in component_refs(component, blocks) if r.block_id in index]
+        if not found and component.type == "statCard":
+            # Reason: a number line the note has in several blocks names none of them; its first card is the first block's, and so on.
+            texts = [_fold(f"{component.props['title']} {component.props['value']}"), _fold(str(component.props["title"]))]
+            holders = next((h for text in texts if (h := [i for i, b in enumerate(blocks) if b.kind != "heading" and _contains(_fold(b.text), text)])), [])
+            found = holders[repeated[texts[0]]:][:1] or holders[-1:]
+            repeated[texts[0]] += 1
         position = min(found) if found else position
         while pending and pending[0][0] < position:
             out.append(pending.pop(0)[1])
@@ -341,7 +351,7 @@ async def serve(request: Request, endpoint: str, model: type[M], run: Callable[[
             return _error(400, "Request body not received", False)
         try:
             raw = json.loads(buffered)
-        except ValueError:
+        except (ValueError, RecursionError):
             return _error(400, "Invalid JSON body", False)
         try:
             req = model.model_validate(raw)
