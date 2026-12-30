@@ -47,7 +47,7 @@ def _read(text: str) -> str:
 
 def _number(text: str) -> str:
     text = re.sub(r",(?=\d{3}(?!\d))", "", text)
-    return re.sub(r"(\.\d*?)0+$", r"\1", text).rstrip(".") if "." in text else text
+    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def read_figures(text: str) -> list[Figure]:

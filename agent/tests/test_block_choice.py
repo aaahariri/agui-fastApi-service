@@ -1,6 +1,7 @@
 """Pros and cons, timeline, comparison table, quote and key number: the block the model picks reaches the app whole, once, or not at all."""
 
 import json
+import time
 from unittest.mock import patch
 
 import pytest
@@ -859,3 +860,16 @@ def test_labelled_figures_in_a_table_or_a_long_list_stay_there(mode):
     lines = [f"Branch number {n}: {n} SAR" for n in range(11, 20)]
     long = _build(mode, [blk("a", "bulletList", "\n".join(lines))], [_spec("keyTakeaways", items=lines)])
     assert "statCard" not in _types(long) and all(_text(long).count(line) == 1 for line in lines)
+
+
+def test_a_hostile_note_does_not_hold_the_service_up():
+    from figures import read_figures
+    from section_orchestrator import NUMBER_CARDS_MAX_ADDED, add_number_cards, true_number_cards
+    from short_api import check_numbers
+    note = "\n".join(line for n in range(1500) for line in (f"Item{n}: {n % 97} SAR", f"Some words of line {n} here"))
+    start = time.perf_counter()
+    read_figures("1." + "0" * 100_000 + "1")
+    check_numbers("a" * 100_000, "a" * 100_000)
+    added = add_number_cards([], note)
+    true_number_cards(added, note)
+    assert len(added) == NUMBER_CARDS_MAX_ADDED and time.perf_counter() - start < 5

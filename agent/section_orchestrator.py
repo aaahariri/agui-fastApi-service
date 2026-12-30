@@ -554,6 +554,8 @@ def _exact_words(text: str) -> list[str]:
 
 # A longer list of labelled figures reads better as the list it is.
 NUMBER_CARDS_MAX_RUN = 6
+# The most cards the code adds to one section; further lines stay in their list.
+NUMBER_CARDS_MAX_ADDED = 50
 
 
 def _is_metric(value: str) -> bool:
@@ -580,7 +582,7 @@ def add_number_cards(components: list[A2UIComponent], body: str) -> list[A2UICom
         lines = list(run)
         if not is_line or len(lines) > NUMBER_CARDS_MAX_RUN:
             continue
-        for m in lines:
+        for m in lines[:NUMBER_CARDS_MAX_ADDED + len(components) - len(out)]:
             label, value = m["label"].strip(), m["value"].strip()
             line = (_fold(f"{label} {value}"), _fold(f"{value} {label}"))
             if any(_contains(text, words) for text in shown for words in line):
@@ -606,6 +608,10 @@ def true_number_cards(components: list[A2UIComponent], body: str) -> list[A2UICo
     sentences = [_plain(s) for s in _source_sentences(_TABLE_ROW_RE.sub("", body))]
     keys = [_fold(s) for s in sentences]
     figures = [read_figures(s) for s in sentences]
+    having: dict[str, list[int]] = {}
+    for n, listed in enumerate(figures):
+        for number in {f.number for f in listed}:
+            having.setdefault(number, []).append(n)
     used: set[int] = set()
     out: list[A2UIComponent] = []
     for component in components:
@@ -617,7 +623,9 @@ def true_number_cards(components: list[A2UIComponent], body: str) -> list[A2UICo
         if unit and _fold(unit) not in _fold(value).split() and unit not in value:
             value = f"{value} {unit}" if unit != "%" else f"{value}%"
         words = set(_fold(label).split())
-        found = [(n, *hit) for n, sentence in enumerate(sentences) if n not in used and (hit := find_figure(sentence, value, figures[n]))]
+        wanted = read_figures(value)
+        places = having.get(wanted[0].number, []) if len(wanted) == 1 else range(len(sentences))
+        found = [(n, *hit) for n in places if n not in used and (hit := find_figure(sentences[n], value, figures[n]))]
         # Reason: two sentences can have the same number: first the one that writes it as the card does, then the one the label is about.
         found.sort(key=lambda hit: (not hit[2], -len(words & set(keys[hit[0]].split()))))
         for n, figure, _ in found:

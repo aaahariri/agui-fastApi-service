@@ -96,7 +96,7 @@ def _signed_figures(text: str) -> set[tuple]:
 
 def _worded_percents(text: str) -> set[str]:
     """The word before each percentage that has no digits ("fifty percent")."""
-    return {m[1].casefold() for m in re.finditer(rf"([^\W\d]+)\s(?:{PERCENT})", _DIACRITICS_RE.sub("", text), re.I)}
+    return {m[1].casefold() for m in re.finditer(rf"(?<![^\W\d])([^\W\d]{{1,40}})\s(?:{PERCENT})", _DIACRITICS_RE.sub("", text), re.I)}
 
 
 def _digit_scripts(text: str) -> set[str]:
