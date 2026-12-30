@@ -1,6 +1,6 @@
 # Deploy /generate on Modal
 
-Code: `agent/modal_app.py` (wraps `main.app` unchanged). Deployed as Modal app `agui-generate`; last deploy 2026-12-28 (commit 42bfd6f).
+Code: `agent/modal_app.py` (wraps `main.app` unchanged). Deployed as Modal app `agui-generate`; last deploy 2026-12-30 (v20, commit c3a3112).
 
 ## One-time setup (founder)
 1. `pip install modal` (or `uv tool install modal`), then `modal setup` (or `modal token new`) to authenticate.
@@ -14,9 +14,13 @@ Code: `agent/modal_app.py` (wraps `main.app` unchanged). Deployed as Modal app `
    `OPENROUTER_MODEL`; with neither set it falls back to `anthropic/claude-sonnet-4.6`. Locally, set the same vars in `agent/.env`.
 
 ## Deploy
+`agent/uv.lock` pins the library versions and git ignores it, so a fresh clone or worktree does not have it. Without it Modal installs
+the newest libraries and the service crashes on startup (`No module named 'pydantic_ai.ag_ui'`). Copy it in first and check it:
 ```
-cd agent && modal deploy modal_app.py
+cd agent && uv lock --check && modal deploy modal_app.py
+curl -s -m 60 https://iahariri--agui-generate-web.us-east.modal.run/health   # must answer {"status":"healthy",...}
 ```
+`modal app rollback` is not available on the current plan: to go back, deploy the previous commit with the same `uv.lock`.
 Prints the `https://<workspace>--agui-generate-web.modal.run` URL. Set in the web app:
 `PYDANTIC_AI_AG_UI_SERVICE_URL=<that url>` and `PYDANTIC_AI_AG_UI_SERVICE_API_KEY=<API_KEY>`.
 

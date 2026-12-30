@@ -4,7 +4,7 @@
       "date": "2026-12-30",
       "type": "feature",
       "severity": "medium",
-      "commit": "",
+      "commit": "d1aaf03",
       "title": "feat(convert): pros and cons, timeline, comparison table and quote are picked for text that has their shape",
       "description": "The catalog, prompts and builder gain proConItem (one card per side: variant, title, items) and timelineEvent (date, title, description). comparisonTable now takes headers and rows of strings, the shape the app draws; before, building one always failed. These cards and quoteCard split a sentence over their fields, so drop_broken_records keeps one only when its records are runs of whole source sentences, word for word (signs, currency, digits and diacritics included) and in order; otherwise gap-fill shows the text. A card that only repeats a kept record goes. /api/generate runs the same check. A table block (kind atom) sent as 'a | b' lines is read as a table. The number card shows the finding, not the sample size, and a figure without a label is dropped. Short mode fills gaps per heading, so text never moves under another heading. A section without a title no longer passes the made-up title 'Report' to the model.",
       "linear": ["t_5124c3d9"],
