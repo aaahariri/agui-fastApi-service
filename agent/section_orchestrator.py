@@ -21,6 +21,7 @@ property of the pipeline instead of a prompt hope:
 
 import asyncio
 import re
+from itertools import groupby
 from typing import Any, AsyncGenerator, Awaitable, Callable
 
 from a2ui_generator import A2UIComponent
@@ -205,16 +206,17 @@ def _label_like(line: str) -> bool:
     return len(_fold(line).split()) < MIN_SUBSTRING_WORDS
 
 
-def _uncovered_text(lines: list[str], leaves: list[str]) -> str:
-    """Text of an item that no component carries ('' when every sentence is covered); the lines with a missing sentence, whole."""
+def _uncovered_text(lines: list[str], leaves: list[str]) -> list[str]:
+    """The text of an item that no component carries, one entry per run of neighbouring lines; a line with a missing sentence is given whole."""
     if len(lines) > 1 and any(_contains(leaf, _fold(" ".join(lines))) for leaf in leaves):
-        return ""  # a hard-wrapped paragraph kept whole
+        return []  # a hard-wrapped paragraph kept whole
     missing_lines = [ln for ln in lines if not _line_covered(ln, leaves)]
     # Reason: a lone missing label would be appended detached from its paragraph; keep them together.
     if missing_lines and len(missing_lines) < len(lines) and all(_label_like(ln) for ln in missing_lines):
-        return " ".join(lines)
-    # Reason: a line with any uncovered sentence is restored whole so it reads as one contiguous line.
-    return " ".join(missing_lines)
+        return [" ".join(lines)]
+    # Reason: lines around a covered part (a table typed in the middle of a paragraph) are not neighbours: joined, they would lose their place.
+    runs = groupby(lines, key=lambda ln: _line_covered(ln, leaves))
+    return [" ".join(run) for covered, run in runs if not covered]
 
 
 _EVIDENCE_RE = re.compile(
@@ -430,13 +432,14 @@ def drop_empty_components(components: list[A2UIComponent]) -> list[A2UIComponent
     return [c for c in components if _prose_pieces(c) != []]
 
 
-def drop_repeated_prose(components: list[A2UIComponent]) -> list[A2UIComponent]:
+def drop_repeated_prose(components: list[A2UIComponent], body: str = "") -> list[A2UIComponent]:
     """
     Keep each stretch of prose once. A prose component whose every text piece already appears inside
     another kept component is redundant (a paragraph split into headline + callout + takeaways, then
     gap-filled again as a whole). Longest components are kept first; the survivor moves to the position
     of the first fragment it absorbed, so the text keeps its place in the section. Nothing is reworded.
     """
+    whole = set(_source_sentence_keys(body))
     pieces = [_prose_pieces(c) for c in components]
     haystack = ["\n".join(_norm(s) for s in _leaf_strings(c.props)) for c in components]
     # Reason: a label (every piece under MIN_SUBSTRING_WORDS words) is its own source line; finding its words
@@ -453,7 +456,11 @@ def drop_repeated_prose(components: list[A2UIComponent]) -> list[A2UIComponent]:
     for i in droppable:
         owners = []
         for piece in pieces[i] or []:
-            pattern = re.compile(r"(?<!\w)" + re.escape(piece) + r"(?!\w)")
+            # Reason: a sentence the model cut short ends with a stop the source does not have there. A whole sentence of the
+            # source keeps its stop: a longer sentence that starts with the same words does not show it.
+            cut = not whole.intersection(map(_fold, _sentences(piece)[-1:]))
+            text = piece.rstrip(_WORD_EDGE) if cut else piece
+            pattern = re.compile(r"(?<!\w)" + re.escape(text) + r"(?!\w)")
             owner = next((k for k in sorted(kept) if pattern.search(haystack[k])), None)
             if owner is None:
                 break
@@ -512,6 +519,9 @@ def drop_untraceable_components(components: list[A2UIComponent], body: str) -> l
     for component in components:
         fields = _TRACE_FIELDS.get(component.type)
         pieces = [] if fields is None else [s for f in fields for s in _leaf_strings(component.props.get(f))]
+        if component.type == "stepCard":
+            # Reason: a "Step 1:" the model adds is taken off later; it does not make the step a paraphrase.
+            pieces = [_STEP_LABEL_RE.sub("", piece) for piece in pieces]
         if all(_traceable_piece(piece, haystack) for piece in pieces):
             kept.append(component)
     return kept
@@ -952,10 +962,8 @@ def coverage_components(body: str, built: list[A2UIComponent]) -> list[A2UICompo
     evidence: list[str] = []
     rest: list[str] = []
     for _, lines in _source_item_lines(body):
-        text = _uncovered_text(lines, leaves)
-        if not text:
-            continue
-        (evidence if has_evidence(text) else rest).append(_standalone_label(_plain(text)))
+        for text in _uncovered_text(lines, leaves):
+            (evidence if has_evidence(text) else rest).append(_standalone_label(_plain(text)))
     return [*tables, *(_bullet_list(items) for items in (evidence, rest) if items)]
 
 
@@ -1245,11 +1253,22 @@ def place_partial_lines(body: str, built: list[A2UIComponent]) -> list[A2UICompo
     """
     component_leaves = [_coverage_leaves([c]) for c in built]
     all_leaves = [leaf for leaves in component_leaves for leaf in leaves]
-    items = [(kind, ln) for kind, item in _source_item_lines(body) for ln in item]
-    lines = [ln for _, ln in items]
+
+    def shown(line: str) -> bool:
+        """A card holds the line, or at least one sentence of it."""
+        return _line_covered(line, all_leaves) or (
+            not _label_like(line) and len(_missing_sentences(line, all_leaves)) < len(_sentences(line))
+        )
+
+    # Reason: a short line of a block no card shows belongs to that block; it is not the label of the next one.
+    items = [
+        (kind, ln, len(item) > 1 and not any(shown(other) for other in item))
+        for kind, item in _source_item_lines(body) for ln in item
+    ]
+    lines = [ln for _, ln, _ in items]
     inserts: list[tuple[int, int, A2UIComponent]] = []  # (position, order, component)
-    for n, (kind, line) in enumerate(items):
-        if kind == "row":
+    for n, (kind, line, in_missing_block) in enumerate(items):
+        if kind == "row" or (in_missing_block and _label_like(line)):
             continue  # a table row is no label; coverage_components restores a whole table
         if _label_like(line):
             following = _sentences(lines[n + 1]) if n + 1 < len(lines) else []
@@ -1491,7 +1510,7 @@ async def _build_section(
     built = strip_heading_copies(built, [text for _, text in inner], prose)
     gap_filled = drop_empty_components([*built, *coverage_components(prose, built)])
     # Reason: before the repeat pass, which would cut a list that shows a whole run of steps down to the lines the run lacks.
-    body_components = drop_repeated_prose(drop_steps_echoed_by_lists(gap_filled))
+    body_components = drop_repeated_prose(drop_steps_echoed_by_lists(gap_filled), prose)
     # Reason: the repeat pass can leave a label card behind the body it labels.
     body_components = place_labels_before_bodies(body_components, prose)
     # Reason: again after the repeat pass, because it can move a survivor next to the cards that echo it.

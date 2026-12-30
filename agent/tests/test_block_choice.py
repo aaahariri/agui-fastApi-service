@@ -502,3 +502,89 @@ def test_rows_typed_as_text_are_not_repeated_beside_their_table(mode, shape, kin
 def test_a_typed_row_that_is_wrong_in_the_table_is_still_shown(mode, shape):
     out = _build(mode, TYPED[shape], [_spec("dataTable", headers=["الباقة", "السعر"], rows=[["أساسية", "99"], ["نمو", "199"]])])
     assert "نمو | 249" in _text(out)
+
+
+REWORDED = {
+    "en": ("Riders like the new menu in every branch.", "Riders love our brand-new menu everywhere in town."),
+    "ar": ("يحب العملاء القائمة الجديدة في كل الفروع.", "يعشق الزبائن قائمتنا المبتكرة في جميع أنحاء المدينة."),
+}
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("lang", list(REWORDED))
+@pytest.mark.parametrize("kind,field", [("tldr", "content"), ("headlineCard", "title"), ("calloutCard", "content")])
+def test_a_reworded_card_never_stands_beside_the_original(mode, lang, kind, field):
+    source, reworded = REWORDED[lang]
+    out = _build(mode, [blk("a", "paragraph", source)], [_spec(kind, **{field: reworded})])
+    assert reworded not in _text(out)
+    assert _text(out).count(source.rstrip(".")) == 1
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("lang", list(REWORDED))
+@pytest.mark.parametrize("kind,field", [("tldr", "content"), ("headlineCard", "title"), ("calloutCard", "content")])
+def test_a_card_in_the_words_of_the_note_stays(mode, lang, kind, field):
+    source = REWORDED[lang][0]
+    assert _types(_build(mode, [blk("a", "paragraph", source)], [_spec(kind, **{field: source})])) == [kind]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("labels,lines", [
+    (["Step 1: ", "Step 2: "], ["Open the new branch in May", "Train the staff for two weeks"]),
+    (["الخطوة الأولى: ", "الخطوة الثانية: "], ["افتتاح الفرع الجديد في مايو", "تدريب الموظفين لمدة أسبوعين كاملين"]),
+])
+def test_a_step_label_the_model_adds_does_not_cost_the_step_card(mode, labels, lines):
+    specs = [_spec("stepCard", stepNumber=n, title=label + line) for n, (label, line) in enumerate(zip(labels, lines), 1)]
+    out = _build(mode, [blk("a", "orderedList", "\n".join(lines))], specs)
+    assert _types(out) == ["stepCard", "stepCard"]
+    assert [c["props"]["title"] for c in out] == lines
+
+
+@BOTH_MODES
+def test_rows_in_the_middle_of_a_paragraph_keep_their_place(mode):
+    first, last = "Our prices this year are below.", "Call us for more details today."
+    out = _build(mode, [blk("a", "paragraph", f"{first}\nPlan | Price\nBasic | 99\nGrowth | 249\n{last}")],
+                 [_spec("dataTable", headers=["Plan", "Price"], rows=[["Basic", "99"], ["Growth", "249"]])])
+    assert _types(out)[1:-1] == ["dataTable"]
+    assert first in _text(out[:1]) and last in _text(out[-1:]) and _text(out).count("Growth") == 1
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("last", ["Growth | 249", "توصيل سريع"])
+def test_the_last_line_of_a_block_is_not_the_label_of_the_next_block(mode, last):
+    after = "Call us for more details today."
+    out = _build(mode, [blk("a", "paragraph", f"Plan | Price\nBasic | 99\n{last}"), blk("b", "paragraph", after)], [_spec("calloutCard", content=after)])
+    assert _text(out).count(last) == 1
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("source,cut", [
+    ("Riders like the new menu in every branch.", "Riders like the new menu."),
+    ("يحب العملاء القائمة الجديدة في كل الفروع.", "يحب العملاء القائمة الجديدة."),
+])
+def test_a_card_that_cuts_a_sentence_short_does_not_stand_beside_it(mode, source, cut):
+    out = _build(mode, [blk("a", "paragraph", source)], [_spec("calloutCard", content=cut)])
+    assert cut not in _text(out) and _text(out).count(source.rstrip(".")) == 1
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("first,second", [
+    ("Riders like the new menu.", "Riders like the new menu in every branch."),
+    ("هل الأسعار مناسبة للعملاء؟", "هل الأسعار مناسبة للعملاء في كل الفروع؟"),
+    ("The price went up by 5.", "The price went up by 5.5 percent in May."),
+])
+def test_two_sentences_that_start_alike_are_both_shown(mode, first, second):
+    specs = [_spec("calloutCard", content=first), _spec("calloutCard", content=second)]
+    out = _build(mode, [blk("a", "paragraph", first), blk("b", "paragraph", second)], specs)
+    assert [c["props"]["content"] for c in out] == [first, second]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("label,shown,rest", [
+    ("Main risk", "Riders like the new menu.", "Prices went down by ten percent."),
+    ("الخطر الأكبر", "يحب العملاء القائمة الجديدة.", "انخفضت الأسعار بنسبة عشرة بالمئة."),
+])
+def test_a_label_stays_above_a_card_that_holds_part_of_its_line(mode, label, shown, rest):
+    out = _build(mode, [blk("a", "paragraph", f"{label}\n{shown} {rest}")], [_spec("calloutCard", content=shown)])
+    assert _types(out) == ["headlineCard", "calloutCard"]
+    assert out[0]["props"]["title"] == label and out[1]["props"]["content"] == f"{shown} {rest}"

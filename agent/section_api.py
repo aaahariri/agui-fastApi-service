@@ -34,6 +34,7 @@ from section_orchestrator import (
     drop_empty_components,
     drop_repeated_prose,
     drop_steps_echoed_by_lists,
+    drop_untraceable_components,
     name_cards,
     order_by_source,
     place_partial_lines,
@@ -253,7 +254,8 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     # Reason: the model sees the headings for context and copies them into cards; they are shown as heading components instead.
     built = strip_heading_copies(built, headings, body)
     # Reason: a model copy with a typo (a stray letter in an Arabic word) snaps to its source sentence before coverage, as in sections mode.
-    built = restore_step_labels(snap_near_copies(built, body), body)
+    # Reason: a card the model reworded goes, as in sections mode; the coverage guard below shows the original text instead.
+    built = restore_step_labels(drop_untraceable_components(snap_near_copies(built, body), body), body)
     # Reason: a card often holds a part of a paragraph; without this the whole paragraph is added back beside it.
     built = place_partial_lines(body, built)
     # Reason: one pass per heading, so a gap list never holds text from two sides of a heading.
@@ -262,7 +264,7 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     # a card whose every text piece is inside another kept card is dropped, as in sections mode.
     # Reason: lists are compared with step cards first: the repeat pass never drops a stepCard, and it would cut a list that
     # shows the whole run down to the lines the run lacks.
-    built = drop_repeated_prose(drop_steps_echoed_by_lists(drop_empty_components([*built, *gap])))
+    built = drop_repeated_prose(drop_steps_echoed_by_lists(drop_empty_components([*built, *gap])), body)
     # Reason: the repeat pass never drops a short label, so the same short line in two whole cards is dropped here.
     built = drop_duplicate_components(built)
     # Reason: always source order, as in sections mode: headings are placed by source position (a late card shown first would pull

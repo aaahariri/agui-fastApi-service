@@ -20,7 +20,8 @@ libraries and the service crashes on startup (`No module named 'pydantic_ai.ag_u
 cd agent && uv lock --check && modal deploy modal_app.py
 curl -s -m 60 https://iahariri--agui-generate-web.us-east.modal.run/health   # must answer {"status":"healthy",...}
 ```
-`modal app rollback` is not available on the current plan: to go back, deploy the previous commit with the same `uv.lock`.
+`modal app rollback` is not available on the current plan: to go back, check out the previous commit and deploy it. A commit older than
+9d57cf6 has no lock file: run `git show 9d57cf6:agent/uv.lock > agent/uv.lock` first, from the repo root.
 Prints the `https://<workspace>--agui-generate-web.modal.run` URL. Set in the web app:
 `PYDANTIC_AI_AG_UI_SERVICE_URL=<that url>` and `PYDANTIC_AI_AG_UI_SERVICE_API_KEY=<API_KEY>`.
 
