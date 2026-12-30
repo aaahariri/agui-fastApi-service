@@ -4,9 +4,9 @@
       "date": "2026-12-30",
       "type": "fix",
       "severity": "medium",
-      "commit": "",
+      "commit": "a1d8920",
       "title": "fix(convert): a number card shows only the note's own figure and words, and numbers are no longer lost",
-      "description": "true_number_cards writes the figure as the note writes it, with its sign, percent and scale (figures.py), and replaces a label in other words with the sentence that has the figure. Part of a range, a fraction, a date, a time or a phone number is no figure. A card goes only when the note does not have its figure or another number card shows the sentence. add_number_cards gives every 'label: figure' line of a list of up to 6 its own card, whatever card the model picked. A metricRow becomes one statCard per number. cut_lines_on_number_cards takes those lines out of the other cards; a line the note has twice stays twice, each under its own heading.",
+      "description": "true_number_cards writes the figure as the note writes it, with its sign, percent and scale (figures.py), and replaces a label in other words with the sentence that has the figure. Part of a range, a fraction, a date, a time or a phone number is no figure. A card goes only when the note does not have its figure or another number card shows the sentence. add_number_cards gives every 'label: figure' line of a list of up to 6 its own card, whatever card the model picked. A metricRow becomes one statCard per number. cut_lines_on_number_cards takes those lines out of the other cards; a line the note has twice stays twice, each under its own heading. Dates, times, places, codes and step lines are not made number cards.",
       "linear": [
         "t_24c2a655"
       ],
