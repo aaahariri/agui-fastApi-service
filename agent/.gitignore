@@ -28,7 +28,6 @@ env/
 
 # uv
 .python-version
-uv.lock
 
 # Environment variables
 .env

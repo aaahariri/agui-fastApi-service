@@ -14,8 +14,8 @@ Code: `agent/modal_app.py` (wraps `main.app` unchanged). Deployed as Modal app `
    `OPENROUTER_MODEL`; with neither set it falls back to `anthropic/claude-sonnet-4.6`. Locally, set the same vars in `agent/.env`.
 
 ## Deploy
-`agent/uv.lock` pins the library versions and git ignores it, so a fresh clone or worktree does not have it. Without it Modal installs
-the newest libraries and the service crashes on startup (`No module named 'pydantic_ai.ag_ui'`). Copy it in first and check it:
+`agent/uv.lock` (in git) pins the library versions. Deploy only from a checkout that has it: without it Modal installs the newest
+libraries and the service crashes on startup (`No module named 'pydantic_ai.ag_ui'`).
 ```
 cd agent && uv lock --check && modal deploy modal_app.py
 curl -s -m 60 https://iahariri--agui-generate-web.us-east.modal.run/health   # must answer {"status":"healthy",...}
