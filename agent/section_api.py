@@ -27,12 +27,16 @@ from section_orchestrator import (
     PSEUDO_MIN_CHARS,
     InputTooLongError,
     _build_section,
+    clean_component,
     coverage_components,
+    drop_broken_records,
     drop_duplicate_components,
     drop_empty_components,
     drop_repeated_prose,
     drop_steps_echoed_by_lists,
+    name_cards,
     order_by_source,
+    place_partial_lines,
     restore_step_labels,
     snap_near_copies,
     strip_heading_copies,
@@ -131,13 +135,22 @@ def _list_markdown(block: SourceBlock) -> str:
     return "\n".join(out)
 
 
+def _table_markdown(text: str) -> str:
+    """A table block arrives as "a | b" lines, header first. With the same number of cells on every line it is written as a markdown table."""
+    rows = [line.split(" | ") for line in text.split("\n")]
+    if len(rows) < 2 or len(rows[0]) < 2 or len({len(row) for row in rows}) > 1:
+        return text
+    lines = ["| " + " | ".join(cell.replace("|", "\\|") for cell in row) + " |" for row in rows]
+    return "\n".join([lines[0], "|" + " --- |" * len(rows[0]), *lines[1:]])
+
+
 def block_markdown(block: SourceBlock) -> str:
     """A block as markdown, so the existing pipelines read the same structure the old /api/generate got."""
     if block.kind == "heading":
         return f"{'#' * block.level} {block.text}"
     if block.kind in _LIST_KINDS:
         return _list_markdown(block)
-    return block.text
+    return _table_markdown(block.text) if block.kind == "atom" else block.text
 
 
 def blocks_to_markdown(blocks: list[SourceBlock]) -> str:
@@ -214,14 +227,25 @@ async def _build_sections_mode(req: SectionRequest) -> list[A2UIComponent]:
     )
 
 
+def _between_headings(blocks: list[SourceBlock]) -> list[list[SourceBlock]]:
+    parts: list[list[SourceBlock]] = [[]]
+    for block in blocks:
+        if block.kind == "heading":
+            parts.append([])
+        else:
+            parts[-1].append(block)
+    return [part for part in parts if part]
+
+
 async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     """The existing short pipeline (classify, layout, components), run on the section's text as one section."""
     state = DashboardState(markdown_content=blocks_to_markdown(req.source_blocks))
     await run_direct_pipeline(state)
     built = [
-        A2UIComponent(type=c["type"], id=c["id"], props=c["props"], layout=c.get("layout"), zone=c.get("zone"))
+        clean_component(A2UIComponent(type=c["type"], id=c["id"], props=c["props"], layout=c.get("layout"), zone=c.get("zone")))
         for c in state.components
     ]
+    built = drop_broken_records(built, blocks_to_markdown(req.source_blocks))
     # Reason: the short pipeline condenses and can lose a spec it cannot build; the same coverage guard as sections mode
     # appends every source sentence no card carries (headings are added below, not guarded) and puts it in source order.
     body = blocks_to_markdown([b for b in req.source_blocks if b.kind != "heading"])
@@ -230,7 +254,10 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     built = strip_heading_copies(built, headings, body)
     # Reason: a model copy with a typo (a stray letter in an Arabic word) snaps to its source sentence before coverage, as in sections mode.
     built = restore_step_labels(snap_near_copies(built, body), body)
-    gap = coverage_components(body, built)
+    # Reason: a card often holds a part of a paragraph; without this the whole paragraph is added back beside it.
+    built = place_partial_lines(body, built)
+    # Reason: one pass per heading, so a gap list never holds text from two sides of a heading.
+    gap = [c for part in _between_headings(req.source_blocks) for c in coverage_components(blocks_to_markdown(part), built)]
     # Reason: the model can also show one sentence in two cards (a tldr and a headline title), with or without a gap:
     # a card whose every text piece is inside another kept card is dropped, as in sections mode.
     # Reason: lists are compared with step cards first: the repeat pass never drops a stepCard, and it would cut a list that
@@ -241,7 +268,7 @@ async def _build_short_mode(req: SectionRequest) -> list[A2UIComponent]:
     # Reason: always source order, as in sections mode: headings are placed by source position (a late card shown first would pull
     # every heading to the top) and a step label is judged by its card's place.
     # Reason: step labels go last: the heading components end a run of steps.
-    return strip_step_labels(with_source_headings(order_by_source(built, body), req.source_blocks))
+    return strip_step_labels(name_cards(with_source_headings(order_by_source(built, body), req.source_blocks)))
 
 
 def with_source_headings(components: list[A2UIComponent], blocks: list[SourceBlock]) -> list[A2UIComponent]:

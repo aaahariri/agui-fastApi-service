@@ -15,7 +15,7 @@ from functools import partial
 from typing import AsyncGenerator
 import httpx
 from dotenv import load_dotenv
-from section_orchestrator import should_use_section_path, orchestrate_sections, _contains, _fold, STEP_WORD
+from section_orchestrator import should_use_section_path, orchestrate_sections, drop_broken_records, name_cards, _contains, _fold, STEP_WORD
 
 from a2ui_generator import (
     A2UIComponent,
@@ -101,6 +101,8 @@ COMPONENT_DEFAULT_ZONES = {
     "stepCard": "content",
     "bulletList": "content",
     "comparisonTable": "content",
+    "proConItem": "content",
+    "timelineEvent": "content",
     "vsCard": "content",
 
     # Resources zone - links and references
@@ -116,6 +118,7 @@ COMPONENT_DEFAULT_WIDTHS = {
     "codeBlock": "full",
     "dataTable": "full",
     "comparisonTable": "full",
+    "timelineEvent": "full",
     "bulletList": "full",
     "stepCard": "full",
     "metricRow": "full",
@@ -125,6 +128,7 @@ COMPONENT_DEFAULT_WIDTHS = {
     "quoteCard": "half",
     "calloutCard": "half",
     "vsCard": "half",
+    "proConItem": "half",
     "headlineCard": "half",
 
     # Third width components (3-column grid on desktop)
@@ -392,9 +396,9 @@ Each component needs: component_type, priority, zone, and props with the documen
 {VERBATIM_COPY_RULE}
 RULES:
 1. Cover ALL sections of the document - do NOT stop at the first few sections.
-2. Use at least 6 different component types. No single type should exceed 40% of components (except stepCard: a numbered list of steps is one stepCard per step, however many).
-3. Never place 3+ consecutive components of the same type, except stepCard: a numbered list of steps or actions is one stepCard per step, however many in a row (ranked lists and numbered findings go to keyTakeaways or bulletList).
-4. Match component types to content: quotes->QuoteCard, news stories->HeadlineCard, stats->StatCard, events->TimelineEvent.
+2. Use at least 6 different component types. No single type should exceed 40% of components (except stepCard and timelineEvent: one card per step or event, however many).
+3. Never place 3+ consecutive components of the same type, except stepCard: a numbered list of steps or actions is one stepCard per step, however many in a row (ranked lists and numbered findings go to keyTakeaways or bulletList), and timelineEvent: one per dated event.
+4. Match component types to content: quotes->quoteCard, news stories->headlineCard, stats->statCard, dated events->timelineEvent, pros and cons->proConItem, options compared on the same points->comparisonTable.
 5. Use as many components as needed to hold all of the text."""
 
     prompt = format_component_selection_prompt(content_analysis, layout_decision)
@@ -761,6 +765,7 @@ def _unreadable(component_type: str, props: dict, source: str | None) -> A2UICom
 
 # A stat value is a figure; a sentence in it means the model used statCard as a text card.
 STAT_VALUE_MAX_WORDS = 4
+QUOTE_MARKS = "\"\u201c\u201d\u00ab\u00bb"
 CALLOUT_TYPES = frozenset({"info", "warning", "success", "error", "tip", "note"})
 
 
@@ -846,6 +851,8 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
         "stepcard": "stepCard",
         "comparisontable": "comparisonTable",
         "vscard": "vsCard",
+        "proconitem": "proConItem",
+        "timelineevent": "timelineEvent",
         "linkpreview": "linkPreview",
         "profilecard": "profileCard",
         # Legacy a2ui.* PascalCase names (backwards compat)
@@ -868,14 +875,9 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
     try:
         # Map component types to generator functions
         if component_type == "tldr":
-            # Try multiple keys the LLM might use for tldr text
-            content = (
-                _first_text(props, "content", "text", "body", "summary")
-                or _text(spec.get("data_source"))
-                or _text(content_analysis.get("title", ""))
-            )
+            content = _first_text(props, "content", "text", "body", "summary")
             if not content:
-                logger.warning("[SKIP] tldr: no content found in props or fallbacks")
+                logger.warning("[SKIP] tldr: no content found in props")
                 return None
             content = content.strip()
             if len(content) > 300:
@@ -907,6 +909,10 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
             value = _text(props.get("value"))
             if len(value.split()) > STAT_VALUE_MAX_WORDS:
                 return _text_card(title, value, "statCard with a sentence as value")
+            # Reason: a bare figure says nothing on its own; the section pipelines show its sentence.
+            if value and not title and source:
+                logger.warning("[SKIP] statCard: a figure without a label")
+                return None
             if not title or not value:
                 text = value or _first_text(props, "content", "text", "description")
                 if text:
@@ -1005,9 +1011,11 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
             if not author:
                 # Reason: an unattributed passage is the report's own text, not a quotation; no author is invented.
                 return _text_card(_text(props.get("title")), text, "quoteCard without an author")
+            bare = text.strip(QUOTE_MARKS + "\u060c, ")
             return generate_quote_card(
-                text=text,
-                author=author,
+                # Reason: the app draws its own quotation marks; a comma before the speaker's name belongs to the sentence, not the quote.
+                text=text if not bare or any(mark in bare for mark in QUOTE_MARKS) else bare,
+                author=author.strip("\u2014\u2013- ") or author,
                 source=_text(props.get("source")) or None
             )
 
@@ -1044,11 +1052,27 @@ def build_a2ui_component(spec: dict, content_analysis: dict) -> A2UIComponent | 
             return generate_step_card(step_number=_step_number(props) or 1, title=title, description=_without_title(title, description))
 
         elif component_type == "comparisonTable":
-            items = props.get("items", [])
-            features = props.get("features", [])
-            if not items or not features:
+            headers = [_text(h) for h in props.get("headers") or []]
+            rows = [[_text(cell) for cell in row] for row in props.get("rows") or [] if isinstance(row, list)]
+            if not headers or not rows:
+                logger.warning(f"[SKIP] comparisonTable: missing headers or rows ({_keys_summary(props)})")
                 return None
-            return generate_comparison_table(items=items, features=features)
+            return generate_component("comparisonTable", {"headers": headers, "rows": rows})
+
+        elif component_type == "proConItem":
+            # Reason: a point cut from a one-line list keeps the comma that divided it.
+            raw = props.get("items")
+            items = [t for i in (raw if isinstance(raw, list) else []) if (t := _text(i).rstrip("\u060c, "))]
+            variant = _text(props.get("variant")).lower()
+            if variant not in ("pro", "con") or not items:
+                return _unreadable("proConItem", props, source)
+            return generate_component("proConItem", {"variant": variant, "title": _text(props.get("title")), "items": items})
+
+        elif component_type == "timelineEvent":
+            date, title = _text(props.get("date")), _text(props.get("title"))
+            if not date or not title:
+                return _unreadable("timelineEvent", props, source)
+            return generate_component("timelineEvent", {"date": date, "title": title, "description": _text(props.get("description"))})
 
         elif component_type == "vsCard":
             item_a = props.get("itemA") or props.get("item_a")
@@ -1190,7 +1214,9 @@ async def orchestrate_dashboard_with_llm(
 
     for spec in expanded_specs:
         component = build_a2ui_component(spec, {**full_analysis, "source_text": markdown_content})
-        if component:
+        # Reason: nothing adds dropped text back here, so a quote whose sentence is only partly on the card stays.
+        if component and (component.type == "quoteCard" or drop_broken_records([component], markdown_content)):
+            name_cards([component])
             # Apply layout width hints and semantic zone
             component = apply_layout_and_zone(component, spec)
 

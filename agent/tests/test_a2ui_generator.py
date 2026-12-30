@@ -528,8 +528,7 @@ class TestComponentTypeRegistry:
 
     def test_component_count(self):
         """Test that we have all expected component types."""
-        # Canonical set has 16 types (figureBlock registered)
-        assert len(VALID_COMPONENT_TYPES) == 16
+        assert len(VALID_COMPONENT_TYPES) == 18
 
 
 class TestIntegration:

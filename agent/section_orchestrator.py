@@ -52,10 +52,11 @@ SECTION_INSTRUCTIONS = f"""
 
 ### Structure the section into cards (this replaces any earlier "collapse", "1-2 components" or "at least N types" advice)
 Read the section top to bottom. Every line goes into exactly one component, in source order; pick the card by what the text IS:
-- A figure with its label (a number, percentage, currency amount, count) -> statCard: `value` = the figure as written, `label` = the words that describe it, `title` = the label line above it when there is one.
+- A figure with its label (a number, percentage, currency amount, count) -> statCard: `value` = the figure as written (the finding, not the size of the sample), `label` = the words that describe it.
 - A key judgement, verdict, warning or recommendation sentence -> calloutCard: the sentence goes in `content`, the label line directly above it goes in `title`.
 - 3 to 5 short parallel items (a list of strengths, risks, criteria, recommendations; also ranked lists and numbered findings) -> keyTakeaways: one source item per entry in `items`, the label line above as `title`.
-- A numbered list of steps or actions -> stepCard, one per step (any number in a row; not for ranked lists or findings; unnumbered action items or to-dos are not steps; a `-` bullet list is never steps). Nested `-` lines under a numbered step go in that step's `description`, one per line, never in a stepCard of their own. Quotes with a named author -> quoteCard. A table -> dataTable.
+- A numbered list of steps or actions -> stepCard, one per step (any number in a row; not for ranked lists or findings; unnumbered action items or to-dos are not steps; a `-` bullet list is never steps). Nested `-` lines under a numbered step go in that step's `description`, one per line, never in a stepCard of their own. Quotes with a named speaker -> quoteCard. A table -> dataTable.
+- Advantages and disadvantages (pros and cons, strengths and weaknesses) -> one proConItem for each side. Dated events or milestones -> timelineEvent, one per event. Two or more options described on the same points (price, coverage, speed) -> comparisonTable. These win over statCard, keyTakeaways and calloutCard.
 - Markdown headings (`#`, `##`, `###` lines) are shown separately: do not copy them into any card. A short label line (not a markdown heading) followed by text becomes the `title` of the card that holds that text. Give sibling cards of one group the same shape: all titled or all untitled.
 - A paragraph of explanation -> a calloutCard or tldr holding the paragraph; a list that fits no card above -> bulletList (text unchanged).
 - Use the card type that fits each piece: numbers -> statCard, steps -> stepCard, short parallel items -> keyTakeaways, a key judgement -> calloutCard; avoid using one type for everything.
@@ -142,6 +143,21 @@ def _sentences(text: str) -> list[str]:
     return [s for s in (p.strip() for p in _SENTENCE_SPLIT_RE.split(text)) if _fold(s)]
 
 
+def _record_texts(component: A2UIComponent) -> list[str]:
+    """The source lines a block shows split over its fields ("January" | "test with five cafes."), each joined back into one text."""
+    p = component.props
+    if component.type == "proConItem":
+        return [" ".join([p["title"], *p["items"]])]
+    if component.type == "timelineEvent":
+        return [" ".join([p["date"], p["title"], p["description"]])]
+    if component.type == "comparisonTable":
+        return [" ".join(row) for row in p["rows"]]
+    if component.type == "quoteCard":
+        speaker = " ".join([p["author"], p.get("context") or ""])
+        return [f"{p['quote']} {speaker}", f"{speaker} {p['quote']}"]
+    return []
+
+
 def _coverage_leaves(components: list[A2UIComponent]) -> list[str]:
     leaves: list[str] = []
 
@@ -162,6 +178,11 @@ def _coverage_leaves(components: list[A2UIComponent]) -> list[str]:
 
     for component in components:
         walk(component.props)
+        records = _record_texts(component)
+        if component.type in _POSITIONAL_TYPES:
+            # Reason: rows typed as text ("Basic | 99" lines) are on the page as the rows of the table.
+            records = [" ".join(map(str, row)) for row in [component.props["headers"], *component.props["rows"]]]
+        leaves.extend(k for text in records if (k := _fold(text)))
     return leaves
 
 
@@ -327,6 +348,9 @@ _LABEL_KEYS: dict[str, frozenset[str]] = {
     "keyTakeaways": frozenset({"title"}),
     "statCard": frozenset({"title", "label"}),
     "metricRow": frozenset({"label"}),
+    "proConItem": frozenset({"title"}),
+    "timelineEvent": frozenset({"date"}),
+    "quoteCard": frozenset({"author"}),
 }
 
 
@@ -493,6 +517,123 @@ def drop_untraceable_components(components: list[A2UIComponent], body: str) -> l
     return kept
 
 
+MAX_HEADER_WORDS = 3
+_TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*$", re.M)
+# Punctuation around a word that a field may drop or add. Signs, currency, digits and diacritics are part of the word.
+_WORD_EDGE = ".,:;!?\u060c\u061b\u061f\"\u201c\u201d\u00ab\u00bb()"
+
+
+def _exact_words(text: str) -> list[str]:
+    return [w for token in _plain(text).split() if (w := token.strip(_WORD_EDGE)) and w not in "-\u2013\u2014|"]
+
+
+def drop_broken_records(components: list[A2UIComponent], body: str) -> list[A2UIComponent]:
+    """
+    A block that splits a line over its fields (pros and cons, timeline event, comparison table, quote) stays only when its
+    records are runs of WHOLE source sentences, word for word and in source order. Otherwise the block goes, and gap-fill shows
+    the text. Table headers are the one thing the source may not have: a label of up to MAX_HEADER_WORDS words without a digit.
+    A card that only repeats a kept record goes too. `body` includes the headings, since a sub-heading can be a card's title.
+    """
+    words: list[str] = []
+    edges = [0]
+    for sentence in _source_sentences(_TABLE_ROW_RE.sub("", body)):
+        words += _exact_words(sentence)
+        edges.append(len(words))
+    folded = _fold(body)
+    headings = {_fold(m.group(2)) for m in _MD_HEADING_RE.finditer(body)}
+
+    def whole(texts: list[str]) -> bool:
+        after = 0
+        for needle in map(_exact_words, texts):
+            at = next((e for e in edges if e >= after and e + len(needle) in edges and words[e:e + len(needle)] == needle), None)
+            if not needle or at is None:
+                return False
+            after = at + len(needle)
+        return True
+
+    table = [[_exact_words(cell) for cell in _split_cells(line)] for line in _TABLE_ROW_RE.findall(body) if not re.fullmatch(r"[|\s:-]+", line)]
+
+    def is_source_table(p: dict) -> bool:
+        own = [[_exact_words(cell) for cell in row] for row in [p["headers"], *p["rows"]]]
+        return any(table[n:n + len(own)] == own for n in range(len(table)))
+
+    def is_header(text: str) -> bool:
+        return bool(text) and (_contains(folded, _fold(text)) or (len(text.split()) <= MAX_HEADER_WORDS and not re.search(r"\d", text)))
+
+    def keep(component: A2UIComponent) -> bool:
+        p = component.props
+        if component.type == "proConItem" and not whole(_record_texts(component)):
+            # Reason: the items can be whole under a title of the model's own; see name_cards.
+            p["title"] = ""
+        if component.type == "quoteCard":
+            return any(whole([text]) for text in _record_texts(component))
+        if component.type == "comparisonTable":
+            if is_source_table(p):
+                return True
+            # Reason: a sub-heading is shown on its own, so a cell that holds one would repeat it.
+            if any(_fold(cell) in headings for row in p["rows"] for cell in row):
+                return False
+            if not all(map(is_header, p["headers"])) or any(len(row) != len(p["headers"]) or len(row) < 2 for row in p["rows"]):
+                return False
+        return whole(_record_texts(component))
+
+    source = f" {' '.join(words)} "
+    kept: list[A2UIComponent] = []
+    seen: list[list[str]] = []
+    for component in components:
+        if _record_texts(component):
+            if not keep(component):
+                continue
+            records = [f" {' '.join(_exact_words(text))} " for text in _record_texts(component)]
+            # Reason: a note can hold the same lines twice; only a copy more than the note has is a repeat.
+            if seen.count(records) >= min((n for record in records if (n := source.count(record))), default=1):
+                continue
+            seen.append(records)
+        kept.append(component)
+    shown = [_fold(text) for component in kept for text in _record_texts(component)]
+    # Reason: a short text is shown when it is a field of its own; the name in a table row or a date is not the list that names it.
+    fields = {
+        _fold(text) for component in kept if component.type != "comparisonTable" and _record_texts(component)
+        for text in _leaf_strings({k: v for k, v in component.props.items() if k != "date"})
+    }
+
+    def repeats(component: A2UIComponent) -> bool:
+        if _record_texts(component) or component.type not in (*_PROSE_FIELDS, "statCard"):
+            return False
+        texts = [t for f in (*_PROSE_FIELDS.get(component.type, ()), "title") for t in _leaf_strings(component.props.get(f)) if _fold(t)]
+        # Reason: a short title above a repeated sentence is no reason to keep the card; gap-fill restores one the source has.
+        if long := [t for t in texts if not _label_like(t)]:
+            return not any(_missing_sentences(t, shown) for t in long)
+        return bool(texts) and all(_fold(t) in fields for t in texts)
+
+    return [c for c in kept if not repeats(c)]
+
+
+# The field of a card that a sub-heading right above it names.
+_NAMED_BY_HEADING = {"proConItem": "title", "timelineEvent": "date"}
+
+
+def name_cards(components: list[A2UIComponent]) -> list[A2UIComponent]:
+    """
+    A sub-heading ("### Pros") right above a card that has no name of its own becomes that card's name, so it is not shown twice.
+    A heading above both sides of a pros and cons list names neither. A side left without a name gets the plain English word; in
+    Arabic the app names it.
+    """
+    out: list[A2UIComponent] = []
+    for component, below in zip(components, [*components[1:], None]):
+        field = _NAMED_BY_HEADING.get(component.type)
+        above = out[-1] if out else None
+        if field and not component.props[field]:
+            both_sides = component.type == "proConItem" and below is not None and below.type == "proConItem" and not below.props["title"]
+            if above and above.type == "heading" and above.props["level"] > 2 and not both_sides:
+                component.props = {**component.props, field: above.props["text"]}
+                out.pop()
+            elif component.type == "proConItem" and not _ARABIC_RE.search(" ".join(component.props["items"])):
+                component.props = {**component.props, "title": "Pros" if component.props["variant"] == "pro" else "Cons"}
+        out.append(component)
+    return out
+
+
 def _words(text: str) -> list[str]:
     return re.findall(r"\w+", text)
 
@@ -650,7 +791,8 @@ def dedupe_repeated_titles(components: list[A2UIComponent], body: str) -> list[A
 
     first: A2UIComponent | None = None  # the card that carries the title of the current repeat run
     for component in components:
-        title = component.props.get("title")
+        # Reason: these cards need their title: two events can hold the same words, and an untitled side gets a name of its own.
+        title = None if component.type in _NAMED_BY_HEADING else component.props.get("title")
         key = _fold(title) if isinstance(title, str) else ""
         if key and first is not None and key == _fold(first.props["title"]):
             at = item_of(component)
@@ -662,7 +804,7 @@ def dedupe_repeated_titles(components: list[A2UIComponent], body: str) -> list[A
 
 
 # Types the web can place inside a columnLayout (COMPOSABLE_TYPES in lib/utils/agui-block-mapping.ts).
-_ROW_TYPES = frozenset({"statCard", "stepCard", "headlineCard", "profileCard", "calloutCard", "linkPreview", "keyTakeaways"})
+_ROW_TYPES = frozenset({"statCard", "stepCard", "headlineCard", "profileCard", "calloutCard", "linkPreview", "keyTakeaways", "proConItem"})
 ROW_MAX_CARDS = 4
 ROW_MAX_CHARS = 220
 # Cards up to ROW_MAX_HALF_CHARS fit a half-width column. layout.width is NOT consulted: the selector
@@ -1100,9 +1242,12 @@ def place_partial_lines(body: str, built: list[A2UIComponent]) -> list[A2UICompo
     """
     component_leaves = [_coverage_leaves([c]) for c in built]
     all_leaves = [leaf for leaves in component_leaves for leaf in leaves]
-    lines = [ln for _, item in _source_item_lines(body) for ln in item]
+    items = [(kind, ln) for kind, item in _source_item_lines(body) for ln in item]
+    lines = [ln for _, ln in items]
     inserts: list[tuple[int, int, A2UIComponent]] = []  # (position, order, component)
-    for n, line in enumerate(lines):
+    for n, (kind, line) in enumerate(items):
+        if kind == "row":
+            continue  # a table row is no label; coverage_components restores a whole table
         if _label_like(line):
             following = _sentences(lines[n + 1]) if n + 1 < len(lines) else []
             nxt = _covering_index(following[0], component_leaves) if following else None
@@ -1143,7 +1288,7 @@ def _source_sentences(body: str) -> list[str]:
     """Sentences (labels included) of every non-table source line, in source order."""
     return [
         sentence
-        for kind, lines in _source_item_lines(body) if kind != "row"
+        for _, lines in _source_item_lines(body)
         for line in lines for sentence in _sentences(line) if _fold(sentence)
     ]
 
@@ -1153,8 +1298,25 @@ def _source_sentence_keys(body: str) -> list[str]:
     return [_fold(sentence) for sentence in _source_sentences(body)]
 
 
+def _run_of(record: str, keys: list[str]) -> range | None:
+    """The first consecutive source sentences that together are this record."""
+    for start in range(len(keys)):
+        rest, end = record, start
+        while rest and end < len(keys) and f"{rest} ".startswith(f"{keys[end]} "):
+            rest, end = rest[len(keys[end]) + 1:], end + 1
+        if not rest and end > start:
+            return range(start, end)
+    return None
+
+
 def _component_positions(component: A2UIComponent, keys: list[str]) -> list[int]:
     """Ascending source positions of the source sentences a component's text carries."""
+    # Reason: a record is a run of whole source lines; its label ("Pros") can also stand elsewhere, so only the run is its place.
+    records = [" ".join(map(str, row)) for row in component.props["rows"]] if component.type == "dataTable" else _record_texts(component)
+    if component.type in _POSITIONAL_TYPES and (run := _run_of(_fold(" ".join(records)), keys)):
+        return list(run)  # two tables can share a row; all rows together name the table
+    if runs := [run for text in records if (run := _run_of(_fold(text), keys))]:
+        return sorted({n for run in runs for n in run})
     found: set[int] = set()
     leaves = _coverage_leaves([component])
     # Reason: a card may split one source sentence across fields ("title: description"); its joined text carries it.
@@ -1293,7 +1455,7 @@ async def _build_section(
     level: int = 2,
     section_id: str = "s0",
 ) -> list[A2UIComponent]:
-    analysis = {"document_type": "report", "title": title or "Report", "sections": [title] if title else []}
+    analysis = {"document_type": "report", "title": title, "sections": [title] if title else []}
     layout = {"layout_type": "summary_layout", "confidence": 1.0, "reasoning": "report section"}
     built: list[A2UIComponent] = []
     heading = (
@@ -1321,7 +1483,7 @@ async def _build_section(
     # mode: the model sees them for context, every content pass runs on the text without them, and their copies are stripped in code.
     inner = [(len(m.group(1)), m.group(2).strip()) for m in _MD_HEADING_RE.finditer(body) if _fold(m.group(2))]
     prose = _MD_HEADING_RE.sub("", body) if inner else body
-    built = restore_step_labels(snap_near_copies(built, prose), prose)
+    built = restore_step_labels(snap_near_copies(drop_broken_records(built, body), prose), prose)
     built = place_partial_lines(prose, snap_to_source(drop_untraceable_components(built, prose), prose))
     built = strip_heading_copies(built, [text for _, text in inner], prose)
     gap_filled = drop_empty_components([*built, *coverage_components(prose, built)])
@@ -1336,7 +1498,7 @@ async def _build_section(
         for n, (level, text) in enumerate(inner)
     ]
     # Reason: ordered on the full body, where each sub-heading line has its source position.
-    ordered = order_by_source(drop_duplicate_components([*heading, *subheadings, *body_components]), body)
+    ordered = name_cards(order_by_source(drop_duplicate_components([*heading, *subheadings, *body_components]), body))
     if late := order_violations(body, ordered):
         logger.warning(f"[ORDER] section {section_id}: {len(late)} sentence(s) still out of source order")
     # Reason: labels go after the title dedupe, which would blank two steps left with the same text.

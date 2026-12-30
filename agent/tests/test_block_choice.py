@@ -1,0 +1,504 @@
+"""Pros and cons, timeline, comparison table, quote and key number: the block the model picks reaches the app whole, once, or not at all."""
+
+import json
+from unittest.mock import patch
+
+import pytest
+from starlette.testclient import TestClient
+
+import llm_orchestrator
+from generate_helpers import BODY_MARK, blk
+from main import app
+from prompts import format_component_selection_prompt
+
+BOTH_MODES = pytest.mark.parametrize("mode", ["short", "sections"])
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setenv("JEV_DISABLED", "1")
+    with patch("main.API_KEY", ""):
+        yield
+
+
+def _spec(component_type: str, **props) -> dict:
+    return {"component_type": component_type, "zone": "content", "priority": "high", "props": props}
+
+
+def _build(mode: str, blocks: list[dict], specs: list[dict]) -> list[dict]:
+    async def fake(prompt: str, system_prompt: str = "", **_: object) -> str:
+        if BODY_MARK in prompt:
+            return json.dumps({"components": specs})
+        return json.dumps({"layout_type": "summary_layout", "confidence": 0.9, "reasoning": "test"})
+
+    if mode == "sections":
+        blocks = [blk("h", "heading", "Plan", 2), *blocks]
+    with patch.object(llm_orchestrator, "call_llm", fake):
+        response = TestClient(app).post("/generate/section", json={"mode": mode, "index": 1, "title": "", "source_blocks": blocks})
+    assert response.status_code == 200, response.text
+    return [c for c in response.json()["components"] if c["props"].get("text") != "Plan"]
+
+
+def _types(components: list[dict]) -> list[str]:
+    return [c["type"] for c in components]
+
+
+def _text(components: list[dict]) -> str:
+    return json.dumps([c["props"] for c in components], ensure_ascii=False)
+
+
+# --- pros and cons ---------------------------------------------------------------------------------------------------
+
+PROS = ["Monthly income the owner can plan on", "Customers come back more often"]
+CONS = ["Owners must train their staff", "A monthly fee before the first result"]
+PRO_CON = [_spec("proConItem", variant="pro", title="Pros", items=PROS), _spec("proConItem", variant="con", title="Cons", items=CONS)]
+
+
+@BOTH_MODES
+def test_labelled_lists_become_a_pros_card_and_a_cons_card(mode):
+    blocks = [blk("a", "paragraph", "Pros"), blk("b", "bulletList", "\n".join(PROS)), blk("c", "paragraph", "Cons"), blk("d", "bulletList", "\n".join(CONS))]
+    out = _build(mode, blocks, PRO_CON)
+    assert [c["props"] for c in out] == [{"variant": "pro", "title": "Pros", "items": PROS}, {"variant": "con", "title": "Cons", "items": CONS}]
+    assert [[r["block_id"] for r in c["source"]] for c in out] == [["a", "b"], ["c", "d"]]
+
+
+def test_pros_and_cons_share_a_row():
+    blocks = [blk("a", "paragraph", "Pros"), blk("b", "bulletList", "\n".join(PROS)), blk("c", "paragraph", "Cons"), blk("d", "bulletList", "\n".join(CONS))]
+    out = _build("sections", blocks, PRO_CON)
+    assert [c["layout"].get("group") for c in out] == ["s1-row-1", "s1-row-1"]
+
+
+@BOTH_MODES
+def test_a_one_line_list_is_split_at_its_commas_and_shown_once(mode):
+    line = "المزايا: حجز سريع خلال دقيقة، ومقارنة واضحة بين الأسعار، ودفع إلكتروني آمن."
+    items = ["حجز سريع خلال دقيقة،", "ومقارنة واضحة بين الأسعار،", "ودفع إلكتروني آمن."]
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("proConItem", variant="pro", title="المزايا", items=items)])
+    assert _types(out) == ["proConItem"]
+    assert out[0]["props"]["items"] == ["حجز سريع خلال دقيقة", "ومقارنة واضحة بين الأسعار", "ودفع إلكتروني آمن."]
+
+
+@BOTH_MODES
+def test_a_sub_heading_that_names_the_card_is_its_title_not_a_second_label(mode):
+    blocks = [blk("a", "heading", "Pros", 3), blk("b", "bulletList", "\n".join(PROS)), blk("c", "heading", "Cons", 3), blk("d", "bulletList", "\n".join(CONS))]
+    out = _build(mode, blocks, PRO_CON)
+    assert [(c["type"], c["props"]["title"]) for c in out] == [("proConItem", "Pros"), ("proConItem", "Cons")]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("items", [[*PROS, "Cheaper than every rival"], PROS[:1], ["Steady income", PROS[1]]], ids=["invented", "missing", "reworded"])
+def test_a_card_that_does_not_hold_its_lines_whole_gives_way_to_the_text(mode, items):
+    line = f"Pros: {PROS[0]}, {PROS[1]}."
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("proConItem", variant="pro", title="Pros", items=items)])
+    assert "proConItem" not in _types(out)
+    assert _text(out).count(PROS[0]) == 1 and _text(out).count(PROS[1]) == 1 and "rival" not in _text(out)
+
+
+# --- timeline --------------------------------------------------------------------------------------------------------
+
+EVENTS = [("January", "test with five cafes."), ("March", "open to 50 cafes in Riyadh."), ("June", "launch.")]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("shape", ["one-paragraph", "one-line-each"])
+def test_dated_events_become_timeline_events_in_order(mode, shape):
+    lines = [f"{d}: {t}" for d, t in EVENTS]
+    blocks = [blk("a", "paragraph", " ".join(lines))] if shape == "one-paragraph" else [blk(f"p{n}", "paragraph", ln) for n, ln in enumerate(lines)]
+    out = _build(mode, blocks, [_spec("timelineEvent", date=d, title=t) for d, t in EVENTS])
+    assert _types(out) == ["timelineEvent"] * 3
+    assert [(c["props"]["date"], c["props"]["title"]) for c in out] == EVENTS
+
+
+@BOTH_MODES
+def test_an_event_with_a_changed_date_gives_way_to_the_text(mode):
+    out = _build(mode, [blk("a", "paragraph", "January: test with five cafes.")], [_spec("timelineEvent", date="February", title="test with five cafes.")])
+    assert "timelineEvent" not in _types(out) and "February" not in _text(out) and _text(out).count("January: test with five cafes.") == 1
+
+
+# --- comparison table ------------------------------------------------------------------------------------------------
+
+PLANS = "Basic costs 99 SAR a month and covers one branch. Growth costs 249 SAR a month and covers three branches."
+ROWS = [["Basic", "costs 99 SAR a month", "and covers one branch."], ["Growth", "costs 249 SAR a month", "and covers three branches."]]
+
+
+@BOTH_MODES
+def test_options_described_in_prose_become_a_comparison_table(mode):
+    out = _build(mode, [blk("a", "paragraph", PLANS)], [_spec("comparisonTable", headers=["Plan", "Price", "Coverage"], rows=ROWS)])
+    assert [(c["type"], c["props"]) for c in out] == [("comparisonTable", {"headers": ["Plan", "Price", "Coverage"], "rows": ROWS})]
+    assert [r["block_id"] for r in out[0]["source"]] == ["a"]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("change", ["cell", "lost-row", "figure-in-header", "long-header", "ragged"])
+def test_a_table_that_adds_or_loses_something_gives_way_to_the_text(mode, change):
+    headers, rows = ["Plan", "Price", "Coverage"], [list(r) for r in ROWS]
+    if change == "cell":
+        rows[0][1] = "costs 89 SAR a month"
+    elif change == "lost-row":
+        rows[1] = ["Growth", "costs 249 SAR a month", ""]
+    elif change == "figure-in-header":
+        headers[1] = "Price from 79"
+    elif change == "long-header":
+        headers[2] = "The number of branches the plan covers"
+    else:
+        rows[1] = rows[1][:2]
+    out = _build(mode, [blk("a", "paragraph", PLANS)], [_spec("comparisonTable", headers=headers, rows=rows)])
+    assert "comparisonTable" not in _types(out)
+    assert _text(out).count("99 SAR") == 1 and _text(out).count("249 SAR") == 1
+
+
+# --- a table block sent as "a | b" lines -----------------------------------------------------------------------------
+
+TABLE = "الباقة | السعر\nأساسية | 99\nنمو | 249"
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("picked", [True, False], ids=["model-made-the-table", "model-skipped-it"])
+def test_a_table_block_is_shown_once_as_a_table(mode, picked):
+    specs = [_spec("dataTable", headers=["الباقة", "السعر"], rows=[["أساسية", "99"], ["نمو", "249"]])] if picked else []
+    out = _build(mode, [blk("t", "atom", TABLE)], [*specs, _spec("statCard", value="99")])
+    assert _types(out) == ["dataTable"]
+    assert out[0]["props"]["rows"] == [["أساسية", "99"], ["نمو", "249"]]
+
+
+# --- quote -----------------------------------------------------------------------------------------------------------
+
+@BOTH_MODES
+@pytest.mark.parametrize("line, quote, author", [
+    ("«السرعة أهم من الكمال» — سارة، مديرة المنتج", "«السرعة أهم من الكمال»", "— سارة، مديرة المنتج"),
+    ("قال أحد اللاعبين: نحجز بالهاتف لأننا لا نجد بديلًا أسرع.", "نحجز بالهاتف لأننا لا نجد بديلًا أسرع.", "قال أحد اللاعبين"),
+], ids=["name-after", "name-before"])
+def test_a_quote_and_its_speaker_are_one_quote_card(mode, line, quote, author):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("quoteCard", quote=quote, author=author)])
+    assert _types(out) == ["quoteCard"]
+    assert (out[0]["props"]["quote"], out[0]["props"]["author"]) == (quote.strip("«»"), author.strip("— "))
+
+
+# --- key number ------------------------------------------------------------------------------------------------------
+
+@BOTH_MODES
+def test_a_figure_without_a_label_is_not_shown_beside_its_own_sentence(mode):
+    line = "Our app takes a 5% commission and keeps every booking safe."
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("calloutCard", content=line), _spec("statCard", value="5%")])
+    assert _types(out) == ["calloutCard"]
+
+
+# --- words the note does not have ------------------------------------------------------------------------------------
+
+def test_a_section_without_a_title_gives_the_model_no_made_up_title():
+    seen: list[str] = []
+
+    async def fake(prompt: str, system_prompt: str = "", **_: object) -> str:
+        seen.append(prompt)
+        return json.dumps({"components": [_spec("tldr"), _spec("calloutCard", title="", content="One plain opening line of the note.")]})
+
+    with patch.object(llm_orchestrator, "call_llm", fake):
+        body = {"mode": "sections", "index": 0, "title": "", "source_blocks": [blk("a", "paragraph", "One plain opening line of the note.")]}
+        out = TestClient(app).post("/generate/section", json=body).json()["components"]
+    assert "Title: Report" not in seen[0]
+    assert "Report" not in _text(out)
+
+
+def test_list_markers_the_model_copies_are_removed_so_the_heading_stays_above_its_list():
+    blocks = [blk("i", "paragraph", "The team agreed to launch in March."), blk("h", "heading", "Decisions", 3), blk("l", "bulletList", "We start in Riyadh first.\nCard payment only at the start.")]
+    specs = [_spec("tldr", content="The team agreed to launch in March."), _spec("keyTakeaways", items=["- We start in Riyadh first.", "- Card payment only at the start."])]
+    out = _build("short", blocks, specs)
+    assert _types(out) == ["tldr", "heading", "keyTakeaways"]
+    assert out[2]["props"]["items"][0] == "We start in Riyadh first."
+
+
+def test_the_prompt_describes_every_block_the_builder_accepts():
+    prompt = format_component_selection_prompt({}, {})
+    for name in ("proConItem", "timelineEvent", "comparisonTable", "quoteCard", "statCard"):
+        assert f"### {name} Props" in prompt, name
+    assert "{{" not in prompt
+
+
+@BOTH_MODES
+def test_a_quote_never_gets_a_speaker_the_note_does_not_name(mode):
+    line = "It saves me an hour every single day."
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("quoteCard", quote=line, author="A happy customer")])
+    assert "quoteCard" not in _types(out)
+    assert "happy" not in _text(out) and _text(out).count(line) == 1
+
+
+@BOTH_MODES
+def test_a_quote_card_drops_the_comma_that_led_to_the_speaker(mode):
+    line = "“I would rather wait for the right person,” said Lina, the design lead."
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("quoteCard", quote="“I would rather wait for the right person,”", author="said Lina, the design lead.")])
+    assert [(c["type"], c["props"]["quote"]) for c in out] == [("quoteCard", "I would rather wait for the right person")]
+
+
+# --- nothing lost, changed or repeated (CTO review) ------------------------------------------------------------------
+
+def _count(components: list[dict], text: str) -> int:
+    return " ".join(_text(components).split()).count(text)
+
+
+@BOTH_MODES
+def test_two_events_with_the_same_words_both_keep_them(mode):
+    out = _build(mode, [blk("a", "paragraph", "January: pay the rent now. March: pay the rent now.")],
+                 [_spec("timelineEvent", date=d, title="pay the rent now.") for d in ("January", "March")])
+    assert [(c["props"]["date"], c["props"]["title"]) for c in out] == [("January", "pay the rent now."), ("March", "pay the rent now.")]
+
+
+@BOTH_MODES
+def test_only_the_text_beside_a_table_is_added_back(mode):
+    text = "We offer two plans to cafes. Basic costs 99 SAR a month. Growth costs 249 SAR a month."
+    out = _build(mode, [blk("a", "paragraph", text)], [_spec("comparisonTable", headers=["Plan", "Price"], rows=[["Basic", "costs 99 SAR a month."], ["Growth", "costs 249 SAR a month."]])])
+    assert _types(out)[-1] == "comparisonTable" and len(out) == 2
+    assert _count(out, "two plans to cafes") == 1 and _count(out, "99 SAR") == 1 and _count(out, "249 SAR") == 1
+
+
+@BOTH_MODES
+def test_only_the_reworded_event_is_added_back_as_text(mode):
+    text = "January: test with five cafes. March: open to 50 cafes in Riyadh. June: launch in Jeddah."
+    specs = [_spec("timelineEvent", date="January", title="test with five cafes."), _spec("timelineEvent", date="March", title="open in Riyadh."), _spec("timelineEvent", date="June", title="launch in Jeddah.")]
+    out = _build(mode, [blk("a", "paragraph", text)], specs)
+    assert _types(out).count("timelineEvent") == 2
+    assert all(_count(out, t) == 1 for t in ("test with five cafes", "open to 50 cafes in Riyadh", "launch in Jeddah"))
+
+
+EVENT = "January: test with five cafes."
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("extra", [
+    _spec("calloutCard", content=EVENT), _spec("calloutCard", title="Launch", content=EVENT),
+    _spec("statCard", label=EVENT, value="five cafes"), _spec("timelineEvent", date="January", title="test with five cafes."),
+], ids=["callout", "titled-callout", "stat", "same-card-twice"])
+def test_a_line_already_in_a_timeline_event_is_not_shown_again(mode, extra):
+    out = _build(mode, [blk("a", "paragraph", EVENT)], [extra, _spec("timelineEvent", date="January", title="test with five cafes.")])
+    assert _types(out) == ["timelineEvent"]
+
+
+@BOTH_MODES
+def test_short_points_are_not_shown_in_a_list_and_in_a_pros_card(mode):
+    out = _build(mode, [blk("a", "paragraph", "Pros"), blk("b", "bulletList", "Fast\nCheap")],
+                 [_spec("keyTakeaways", title="Pros", items=["Fast", "Cheap"]), _spec("proConItem", variant="pro", title="Pros", items=["Fast", "Cheap"])])
+    assert _types(out) == ["proConItem"]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("line, date, title", [
+    ("May: sales grew -12% to $99.5.", "May", "sales grew 12% to 99.5."),
+    ("May: sales grew -12% to $99.5.", "May", "sales grew -12 to $99.5."),
+    ("مايو: نَفتحُ ٥٠ مقهى جديدًا.", "مايو", "نفتح 50 مقهى جديدا."),
+], ids=["sign-and-currency", "percent", "arabic-marks-and-digits"])
+def test_a_card_that_changes_a_sign_a_currency_or_a_digit_gives_way_to_the_text(mode, line, date, title):
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("timelineEvent", date=date, title=title)])
+    assert "timelineEvent" not in _types(out) and _count(out, line) == 1
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("props", [{"author": "Lina"}, {"author": "the"}, {"author": "Lina", "source": "Forbes interview 2024"}])
+def test_the_writers_own_words_are_never_given_to_a_person_named_nearby(mode, props):
+    text = "Nobody answers the phone after nine. This costs Lina ten bookings a week."
+    out = _build(mode, [blk("a", "paragraph", text)], [_spec("quoteCard", quote=text, **props)])
+    assert "quoteCard" not in _types(out) and "Forbes" not in _text(out) and _count(out, "ten bookings a week") == 1
+
+
+SUBHEADED = [blk("a", "heading", "Basic", 3), blk("b", "paragraph", "costs 99 SAR a month."), blk("c", "heading", "Growth", 3), blk("d", "paragraph", "costs 249 SAR a month.")]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("specs", [[], [_spec("comparisonTable", headers=["Plan", "Price"], rows=[["Basic", "costs 99 SAR a month."], ["Growth", "costs 249 SAR a month."]])]], ids=["no-card", "table-of-headings"])
+def test_text_under_sub_headings_stays_under_its_own_heading(mode, specs):
+    text = _text(_build(mode, SUBHEADED, specs or [_spec("statCard", value="99")]))
+    assert [text.count(t) for t in ("Basic", "Growth", "99 SAR", "249 SAR")] == [1, 1, 1, 1]
+    assert text.index("Basic") < text.index("99 SAR") < text.index("Growth") < text.index("249 SAR")
+
+
+@BOTH_MODES
+def test_a_paragraph_with_bars_is_not_a_table(mode):
+    text = "Phone: 055 123 | Mail: a@b.co\nCity: Riyadh | Zip: 11564"
+    out = _build(mode, [blk("a", "paragraph", text)], [_spec("statCard", value="11564")])
+    assert "dataTable" not in _types(out) and _count(out, "055 123") == 1 and _count(out, "11564") == 1
+
+
+@BOTH_MODES
+def test_a_bar_inside_a_table_cell_stays_in_its_cell(mode):
+    out = _build(mode, [blk("a", "atom", "Command | Use\nls|wc | counts files\ncat | prints files")], [_spec("statCard", value="1")])
+    assert [(c["type"], c["props"]["rows"]) for c in out] == [("dataTable", [["ls|wc", "counts files"], ["cat", "prints files"]])]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("rows", [[ROWS[1], ROWS[0]], [ROWS[0], ROWS[0], ROWS[1]]], ids=["swapped", "repeated"])
+def test_table_rows_keep_the_order_of_the_text_and_come_once(mode, rows):
+    out = _build(mode, [blk("a", "paragraph", PLANS)], [_spec("comparisonTable", headers=["Plan", "Price", "Coverage"], rows=rows)])
+    assert "comparisonTable" not in _types(out) and _count(out, "99 SAR") == 1 and _count(out, "249 SAR") == 1
+
+
+@BOTH_MODES
+def test_marks_inside_a_quote_are_kept_whole(mode):
+    line = "“Fast” is better than “perfect” — Sara"
+    out = _build(mode, [blk("a", "paragraph", line)], [_spec("quoteCard", quote="“Fast” is better than “perfect”", author="Sara")])
+    assert [c["props"].get("quote") for c in out] == ["“Fast” is better than “perfect”"]
+
+
+@BOTH_MODES
+def test_a_question_above_both_sides_stays_a_heading(mode):
+    blocks = [blk("a", "heading", "Should we open in Jeddah?", 3), blk("b", "bulletList", "\n".join(PROS)), blk("c", "bulletList", "\n".join(CONS))]
+    out = _build(mode, blocks, [_spec("proConItem", variant="pro", title="", items=PROS), _spec("proConItem", variant="con", title="Downsides", items=CONS)])
+    assert [(c["type"], c["props"].get("title")) for c in out] == [("heading", None), ("proConItem", "Pros"), ("proConItem", "Cons")]
+
+
+@BOTH_MODES
+def test_an_untitled_side_of_an_arabic_note_is_left_for_the_app_to_name(mode):
+    items = ["حجز سريع خلال دقيقة", "دفع إلكتروني آمن"]
+    out = _build(mode, [blk("b", "bulletList", "\n".join(items))], [_spec("proConItem", variant="pro", title="", items=items)])
+    assert [(c["type"], c["props"]["title"]) for c in out] == [("proConItem", "")]
+
+
+def test_generate_drops_a_block_the_document_does_not_support():
+    async def fake(prompt: str, system_prompt: str = "", **_: object) -> str:
+        if BODY_MARK in prompt:
+            return json.dumps({"components": [_spec("timelineEvent", date="February", title="invented launch"), _spec("timelineEvent", date="January", title="test with five cafes."), _spec("proConItem", variant="con", items="slow setup")]})
+        return json.dumps({"layout_type": "summary_layout", "confidence": 0.9, "reasoning": "test"})
+
+    with patch.object(llm_orchestrator, "call_llm", fake):
+        response = TestClient(app).post("/api/generate", json={"markdown_content": f"# Plan\n\n{EVENT}"})
+    assert response.status_code == 200
+    assert [c["props"].get("date") for c in response.json()["components"] if c["type"] in ("timelineEvent", "proConItem")] == ["January"]
+
+
+# --- labels and lines a note holds more than once --------------------------------------------------------------------
+
+def _sides(prefix: str, name: str, pros: list[str], cons: list[str], labels=("Pros", "Cons")) -> list[dict]:
+    return [blk(f"{prefix}h", "heading", name, 3), blk(f"{prefix}1", "paragraph", labels[0]), blk(f"{prefix}2", "bulletList", "\n".join(pros)),
+            blk(f"{prefix}3", "paragraph", labels[1]), blk(f"{prefix}4", "bulletList", "\n".join(cons))]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("names, labels, points", [
+    (("Riyadh branch", "Jeddah branch"), ("Pros", "Cons"), (["Strong demand", "Known area"], ["High rent", "Few staff"], ["Low rent", "Sea view"], ["New market", "Slow permits"])),
+    (("فرع الرياض", "فرع جدة"), ("المزايا", "العيوب"), (["طلب قوي", "موقع معروف"], ["إيجار مرتفع", "فريق قليل"], ["إيجار منخفض", "إطلالة بحرية"], ["سوق جديد", "تصاريح بطيئة"])),
+], ids=["english", "arabic"])
+def test_two_options_with_pros_and_cons_each_keep_their_own_cards(mode, names, labels, points):
+    blocks = [*_sides("a", names[0], points[0], points[1], labels), *_sides("b", names[1], points[2], points[3], labels)]
+    specs = [_spec("proConItem", variant=v, title=t, items=i) for v, t, i in zip(("pro", "con") * 2, labels * 2, points)]
+    out = _build(mode, blocks, specs)
+    assert [c["props"].get("text") or c["props"]["items"] for c in out] == [names[0], points[0], points[1], names[1], points[2], points[3]]
+
+
+@BOTH_MODES
+def test_a_month_named_again_later_adds_no_title_card(mode):
+    blocks = [blk("a", "paragraph", "January: test with five cafes. March: launch."), blk("b", "bulletList", "January\nMarch")]
+    specs = [_spec("timelineEvent", date="January", title="test with five cafes."), _spec("timelineEvent", date="March", title="launch."), _spec("bulletList", items=["January", "March"])]
+    assert "headlineCard" not in _types(_build(mode, blocks, specs))
+
+
+@BOTH_MODES
+def test_a_list_of_names_stays_beside_the_table_that_compares_them(mode):
+    blocks = [blk("a", "bulletList", "Basic\nGrowth"), blk("b", "paragraph", "Basic costs 99 SAR a month. Growth costs 249 SAR a month.")]
+    specs = [_spec("keyTakeaways", items=["Basic", "Growth"]), _spec("comparisonTable", headers=["Plan", "Price"], rows=[["Basic", "costs 99 SAR a month."], ["Growth", "costs 249 SAR a month."]])]
+    assert _types(_build(mode, blocks, specs)) == ["keyTakeaways", "comparisonTable"]
+
+
+@BOTH_MODES
+def test_events_that_differ_only_in_a_sign_both_stay(mode):
+    out = _build(mode, [blk("a", "paragraph", "Sales: +5% in the north. Sales: -5% in the north.")], [_spec("timelineEvent", date="Sales", title=t) for t in ("+5% in the north.", "-5% in the north.")])
+    assert [c["props"]["title"] for c in out] == ["+5% in the north.", "-5% in the north."]
+
+
+@BOTH_MODES
+def test_the_same_points_under_two_headings_are_both_kept(mode):
+    blocks = [blk("a", "heading", "Basic plan", 3), blk("b", "paragraph", "Pros"), blk("c", "bulletList", "Fast\nCheap"),
+              blk("d", "heading", "Growth plan", 3), blk("e", "paragraph", "Pros"), blk("f", "bulletList", "Fast\nCheap")]
+    out = _build(mode, blocks, [_spec("proConItem", variant="pro", title="Pros", items=["Fast", "Cheap"])] * 2)
+    assert _types(out).count("proConItem") == 2
+
+
+def test_a_table_stands_under_the_heading_its_text_is_in():
+    blocks = [blk("a", "heading", "First", 3), blk("b", "paragraph", "Basic"), blk("c", "paragraph", "This is the entry plan we started with."),
+              blk("d", "heading", "Prices", 3), blk("e", "paragraph", "Basic costs 99 SAR a month. Growth costs 249 SAR a month.")]
+    specs = [_spec("calloutCard", title="Basic", content="This is the entry plan we started with."), _spec("comparisonTable", headers=["Plan", "Price"], rows=[["Basic", "costs 99 SAR a month."], ["Growth", "costs 249 SAR a month."]])]
+    assert _types(_build("short", blocks, specs)) == ["heading", "calloutCard", "heading", "comparisonTable"]
+
+
+@BOTH_MODES
+def test_a_heading_over_the_pros_names_them_when_the_cons_have_their_own_label(mode):
+    blocks = [blk("a", "heading", "Pros", 3), blk("b", "bulletList", "\n".join(PROS)), blk("c", "paragraph", "Cons"), blk("d", "bulletList", "\n".join(CONS))]
+    out = _build(mode, blocks, PRO_CON)
+    assert [(c["type"], c["props"].get("title")) for c in out] == [("proConItem", "Pros"), ("proConItem", "Cons")]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("kind", ["dataTable", "comparisonTable", None])
+def test_a_table_block_keeps_its_place_and_adds_no_title_card(mode, kind):
+    blocks = [blk("a", "paragraph", "Revenue grew by 14% over last month."), blk("t", "atom", TABLE), blk("m", "heading", "المهام", 3), blk("s", "paragraph", "Finish the payment screen this week.")]
+    specs = [_spec("calloutCard", content="Revenue grew by 14% over last month."), _spec("calloutCard", content="Finish the payment screen this week.")]
+    if kind:
+        specs.insert(1, _spec(kind, headers=["الباقة", "السعر"], rows=[["أساسية", "99"], ["نمو", "249"]]))
+    out = _build(mode, blocks, specs)
+    assert _types(out) == ["calloutCard", kind or "dataTable", "heading", "calloutCard"]
+
+
+def _generate(markdown: str, specs: list[dict]) -> list[dict]:
+    async def fake(prompt: str, system_prompt: str = "", **_: object) -> str:
+        if BODY_MARK in prompt:
+            return json.dumps({"components": specs})
+        return json.dumps({"layout_type": "summary_layout", "confidence": 0.9, "reasoning": "test"})
+
+    with patch.object(llm_orchestrator, "call_llm", fake):
+        return TestClient(app).post("/api/generate", json={"markdown_content": markdown}).json()["components"]
+
+
+def test_generate_keeps_a_quote_it_cannot_match_since_nothing_adds_the_text_back():
+    out = _generate("# Plan\n\n“It saves me an hour a day,” said Lina, who runs three cafes.", [_spec("quoteCard", quote="It saves me an hour a day", author="Lina")])
+    assert [c["props"]["quote"] for c in out if c["type"] == "quoteCard"] == ["It saves me an hour a day"]
+
+
+def test_generate_names_an_english_side_in_english():
+    out = _generate("# Plan\n\nFast setup today. Low cost overall.", [_spec("proConItem", variant="pro", title="Advantages", items=["Fast setup today.", "Low cost overall."])])
+    assert [c["props"]["title"] for c in out if c["type"] == "proConItem"] == ["Pros"]
+
+
+@BOTH_MODES
+def test_a_number_card_takes_its_sentence_out_of_the_paragraph(mode):
+    text = "We put the team on the first page. After one month orders grew by 18%."
+    out = _build(mode, [blk("a", "paragraph", text)], [_spec("statCard", value="18%", label="After one month orders grew by 18%.")])
+    assert _types(out) == ["bulletList", "statCard"]
+    assert _count(out, "orders grew by 18%") == 1 and _count(out, "team on the first page") == 1
+
+
+# --- real tables -----------------------------------------------------------------------------------------------------
+
+@BOTH_MODES
+@pytest.mark.parametrize("table, specs", [
+    ("Plan | Price in SAR\nBasic | 99\nGrowth | 249", [_spec("comparisonTable", headers=["Option", "Cost"], rows=[["Basic", "99"], ["Growth", "249"]])]),
+    ("Month | Event\nMarch | launch in Riyadh now\nJune | open two more branches", [_spec("timelineEvent", date="March", title="launch in Riyadh now"), _spec("timelineEvent", date="June", title="open two more branches")]),
+    ("Plan | Branches | Users\nBasic | 1 | 10\nGrowth | 3 | 50", [_spec("comparisonTable", headers=["Plan", "Branches", "Users"], rows=[["Basic 1", "10", ""], ["Growth", "3", "50"]])]),
+], ids=["new-headers", "events-from-rows", "cells-cut-wrong"])
+def test_a_table_block_keeps_its_own_headers_and_cells(mode, table, specs):
+    out = _build(mode, [blk("t", "atom", table)], specs)
+    headers, *rows = [line.split(" | ") for line in table.split("\n")]
+    assert [(c["type"], c["props"]["headers"], c["props"]["rows"]) for c in out] == [("dataTable", headers, rows)]
+
+
+@BOTH_MODES
+def test_two_tables_that_share_a_row_stay_under_their_own_headings(mode):
+    blocks = [blk("a", "heading", "2024", 3), blk("b", "atom", "Plan | Price\nBasic | 99\nGrowth | 249"), blk("c", "paragraph", "Prices held steady for the whole year."),
+              blk("d", "heading", "2025", 3), blk("e", "atom", "Plan | Price\nBasic | 99\nGrowth | 299"), blk("f", "paragraph", "Growth went up by fifty this year.")]
+    specs = [_spec("dataTable", headers=["Plan", "Price"], rows=[["Basic", "99"], ["Growth", n]]) for n in ("249", "299")]
+    out = _build(mode, blocks, [*specs, *[_spec("calloutCard", content=t) for t in ("Prices held steady for the whole year.", "Growth went up by fifty this year.")]])
+    assert _types(out) == ["heading", "dataTable", "calloutCard", "heading", "dataTable", "calloutCard"]
+    assert [c["props"]["rows"][1][1] for c in out if c["type"] == "dataTable"] == ["249", "299"]
+
+
+TYPED = {"one-paragraph": [blk("a", "paragraph", TABLE)], "a-paragraph-each": [blk(f"a{n}", "paragraph", line) for n, line in enumerate(TABLE.split("\n"))]}
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("shape", list(TYPED))
+@pytest.mark.parametrize("kind", ["dataTable", "comparisonTable"])
+def test_rows_typed_as_text_are_not_repeated_beside_their_table(mode, shape, kind):
+    before, after = blk("x", "paragraph", "These are the two plans we sell today."), blk("y", "paragraph", "Both plans renew on the first of the month.")
+    specs = [_spec("calloutCard", content=before["text"]), _spec(kind, headers=["الباقة", "السعر"], rows=[["أساسية", "99"], ["نمو", "249"]]), _spec("calloutCard", content=after["text"])]
+    assert _types(_build(mode, [before, *TYPED[shape], after], specs)) == ["calloutCard", kind, "calloutCard"]
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("shape", list(TYPED))
+def test_a_typed_row_that_is_wrong_in_the_table_is_still_shown(mode, shape):
+    out = _build(mode, TYPED[shape], [_spec("dataTable", headers=["الباقة", "السعر"], rows=[["أساسية", "99"], ["نمو", "199"]])])
+    assert "نمو | 249" in _text(out)

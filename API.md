@@ -288,9 +288,11 @@ Shared output shape for `POST /` and `POST /api/generate`.
 
 Types use camelCase naming (16 canonical types):
 
-`tldr`, `keyTakeaways`, `statCard`, `metricRow`, `dataTable`, `headlineCard`, `calloutCard`, `quoteCard`, `bulletList`, `codeBlock`, `stepCard`, `comparisonTable`, `vsCard`, `linkPreview`, `profileCard`, `figureBlock`
+`tldr`, `keyTakeaways`, `statCard`, `metricRow`, `dataTable`, `headlineCard`, `calloutCard`, `quoteCard`, `bulletList`, `codeBlock`, `stepCard`, `comparisonTable`, `vsCard`, `proConItem`, `timelineEvent`, `linkPreview`, `profileCard`, `figureBlock`
 
 `/generate/section` also returns `heading` components (`props: {text, level}`) for the source headings.
+
+`proConItem` is one side of a pros and cons list (`variant` `pro` or `con`, `title`, `items`), `timelineEvent` one dated event (`date`, `title`, `description`), and `comparisonTable` has `headers` and `rows` (lists of strings). These and `quoteCard` are kept only when their fields, joined, are whole source sentences word for word; otherwise the text is shown in another component.
 
 `figureBlock` carries a figure spec (`props.spec` with `kind` one of `bar`, `line`, `flow`, `funnel`, and `items`); the app draws it. A spec with another kind, fewer than two labelled items or no title is dropped.
 

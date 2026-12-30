@@ -172,7 +172,7 @@ class A2UIComponent(BaseModel):
         return v.strip()
 
 
-# Component type registry — the 15 canonical types produced by the LLM
+# Component type registry — the canonical types produced by the LLM
 VALID_COMPONENT_TYPES = {
     # Summary
     "tldr",
@@ -194,6 +194,10 @@ VALID_COMPONENT_TYPES = {
     # Comparison
     "comparisonTable",
     "vsCard",
+    "proConItem",
+
+    # Time
+    "timelineEvent",
 
     # Resource & People
     "linkPreview",

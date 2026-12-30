@@ -478,11 +478,7 @@ def test_two_steps_with_the_same_title_do_not_swap_labels(mode):
     specs = [_spec("stepCard", title="Research", description=sellers), _spec("stepCard", title="Research", description=buyers)]
     components = _build(mode, [f"Step one: Research\n{buyers}", f"Step two: Research\n{sellers}"], specs)
     cards = sorted((c["props"]["description"], c["props"]["title"]) for c in components if c["type"] == "stepCard")
-    if mode == "sections":
-        assert cards == [(buyers, "Research"), (sellers, "Research")], components
-    else:  # the list of both whole labelled lines holds each card entirely, so it replaces them
-        assert not cards, components
-        assert _list_items(components) == [f"Step one: Research {buyers}", f"Step two: Research {sellers}"]
+    assert cards == [(buyers, "Research"), (sellers, "Research")], components
 
 
 @BOTH_MODES

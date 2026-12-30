@@ -14,13 +14,13 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 
 from a2ui_generator import A2UIComponent
-from section_orchestrator import _key, _leaf_strings
+from section_orchestrator import _contains, _fold, _key, _leaf_strings, _record_texts
 
 if TYPE_CHECKING:
     from section_api import SourceBlock
 
 OFFSET_KINDS = frozenset({"paragraph", "heading", "orderedList", "bulletList"})
-BLOCK_LEVEL_TYPES = frozenset({"dataTable", "comparisonTable", "figureBlock"})
+BLOCK_LEVEL_TYPES = frozenset({"dataTable", "figureBlock"})
 MIN_LEAF_CHARS = 2
 
 
@@ -92,6 +92,12 @@ def component_refs(component: A2UIComponent, blocks: "list[SourceBlock]") -> lis
     """The source references of one built component (empty when it cannot be placed)."""
     if component.type == "heading" and (refs := _heading_refs(component, blocks)):
         return refs
+    if component.type == "comparisonTable":
+        # Reason: the headers can be labels the source does not have, so a row is what names a block.
+        rows = [_fold(text) for text in _record_texts(component)]
+        texts = {b.id: _fold(b.text) for b in blocks if b.kind != "heading"}
+        whole = [i for i, text in texts.items() if any(_contains(text, row) for row in rows)]
+        return [SourceRef(block_id=i) for i in whole or [i for i, text in texts.items() if text and any(_contains(row, text) for row in rows)]]
     leaves = _leaves(component)
     if component.type in BLOCK_LEVEL_TYPES:
         return _holding_all(leaves, blocks)

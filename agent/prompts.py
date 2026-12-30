@@ -256,6 +256,7 @@ You STRUCTURE the document's text; you never edit it. Copy the document's text i
 - Every sentence of the document must appear, unchanged, in some component's props.
 - You decide ONLY the component types, the grouping of text into components, and their order.
 - Put each whole sentence, with its own punctuation and diacritics, into ONE prop of ONE component; start a new component only at a sentence end.
+  Only proConItem, timelineEvent, comparisonTable and quoteCard split a sentence over their own props, and those props together hold every word of it, in order.
 - Use as many components as needed to hold ALL of the text; there is no component-count limit and none may be dropped to save space.
 """
 
@@ -293,8 +294,12 @@ Your task is to select and configure the OPTIMAL set of A2UI components to repre
 - **stepCard**: Numbered tutorial steps with descriptions
 
 ### Comparison Components
-- **comparisonTable**: Feature comparison across products/options
+- **comparisonTable**: Two or more options described on the same points
 - **vsCard**: Head-to-head comparisons (A vs B)
+- **proConItem**: One side of a pros and cons list
+
+### Time Components
+- **timelineEvent**: One dated event or milestone
 
 ### Resource & People Components
 - **linkPreview**: External links, references, resources
@@ -316,6 +321,46 @@ One stepCard per step, in source order (a numbered list of steps or actions with
 Do not put several steps into one stepCard and do not use a `steps` array.
 Indented nested `-` lines under a numbered step belong to that step: put them in its `description`, one per line, word for word; a nested line is never its own stepCard.
 Unnumbered action items, tasks and to-dos (who does what) are not steps: a `-` bullet list is never steps, even when it reads like actions; use bulletList or keyTakeaways for them.
+
+### proConItem Props
+
+Use it when the text gives advantages and disadvantages: one card for each side, `"variant": "pro"` or `"variant": "con"`.
+`title` = the label the document gives that side; `items` = its points, word for word.
+A side written as one line ("Pros: fast, and cheap.") is split at its commas; keep joining words with the point that follows.
+```json
+{{"component_type": "proConItem", "zone": "content", "props": {{"variant": "pro", "title": "Pros", "items": ["fast", "and cheap."]}}}}
+```
+
+### timelineEvent Props
+
+One card per dated event or milestone, in source order. Use it for two or more events that each start with a date, month, quarter or phase. A story that mentions a month in passing is prose: use calloutCard.
+`date` = only the date words, as written, `title` = the rest of the sentence, word for word; further sentences about that event go in `description`.
+"May: open the first branch." is:
+```json
+{{"component_type": "timelineEvent", "zone": "content", "props": {{"date": "May", "title": "open the first branch."}}}}
+```
+
+### comparisonTable Props
+
+Use it when two or more options (plans, products, competitors) are described on the same points, also when they are written as sentences.
+One row per option, in source order. Cut the option's sentence into cells: read left to right, the cells of a row are the whole sentence, word for word, with no word left out, added or moved.
+Every row has as many cells as there are headers. `headers` are 1 to 3 words each, in the document's language, without numbers; the first names the options.
+"Silver costs $5 and includes email support. Gold costs $9 and includes phone support." is:
+```json
+{{"component_type": "comparisonTable", "zone": "content", "props": {{"headers": ["Plan", "Price", "Support"], "rows": [["Silver", "costs $5", "and includes email support."], ["Gold", "costs $9", "and includes phone support."]]}}}}
+```
+
+### quoteCard Props
+
+Use it for what a person said. `quote` = the words said, `author` = every other word of that sentence, as written, before or after the quote.
+"One customer said: it saves me an hour." is `"quote": "it saves me an hour.", "author": "One customer said"`.
+`author` must name a person or group who speaks. A sentence that names no speaker, or opens with a label ("The lesson: ..."), is not a quote.
+
+### statCard Props
+
+`value` = only the figure, as written. `label` = the whole sentence it comes from, or the short label next to it. Never send a `value` without a `label`.
+When a sentence has several figures, pick the one that is the finding (a share, a growth rate, a price, a total), not the size of the sample, a year or a count of people asked.
+"A survey of 300 people found that 41% cook daily." has the value "41%".
 
 ### figureBlock Props (STRICT SCHEMA)
 
@@ -436,7 +481,7 @@ You MUST follow these rules to ensure thorough content representation:
 
 ### Rule 4: No Consecutive Repetition
 - **Never place 3+ components of the same type consecutively**
-- Exception: a numbered list of steps or actions is one stepCard per step, however many in a row
+- Exception: a numbered list of steps or actions is one stepCard per step, and dated events are one timelineEvent per event, however many in a row
 - Ranked lists and numbered findings, risks or criteria are not steps: use keyTakeaways or bulletList for them
 - If you need multiple StatCards, intersperse them with other components
 - Break up patterns with different component types
@@ -461,7 +506,7 @@ Assign each component to a semantic zone for intelligent layout:
 - **"hero"**: Top of page, full-width prominent content. Use for: tldr, headlineCard
 - **"metrics"**: Key statistics and data. Use for: statCard, metricRow
 - **"insights"**: Main content area. Use for: keyTakeaways, calloutCard, quoteCard
-- **"content"**: Primary detailed content. Use for: codeBlock, dataTable, stepCard, bulletList, comparisonTable, vsCard, figureBlock
+- **"content"**: Primary detailed content. Use for: codeBlock, dataTable, stepCard, bulletList, comparisonTable, vsCard, proConItem, timelineEvent, figureBlock
 - **"resources"**: Links and references. Use for: linkPreview, profileCard
 
 Components in the same zone will be grouped together visually. Use zones to create a clear visual hierarchy.
@@ -485,6 +530,8 @@ Follow this process:
 ### Step 2b: Content Pattern Matching (IMPORTANT)
 Match these content patterns to the BEST component type:
 - Direct quotes with attribution → **quoteCard**
+- Advantages and disadvantages → **proConItem**, one per side
+- Dated events, milestones, launch phases → **timelineEvent**, one per event
 - News stories with dates/sources → **headlineCard** (with appropriate sentiment: positive/negative/neutral)
 - Statistics with numbers/percentages → **statCard**
 - Named people with roles/titles → **profileCard**
@@ -492,7 +539,7 @@ Match these content patterns to the BEST component type:
 - Step-by-step instructions → **stepCard**
 - Grouped short items (funding rounds, product launches) → **calloutCard** with grouped content
 - Key statistics in a group → **metricRow** for related metrics together
-- Feature comparisons → **comparisonTable** or **vsCard**
+- Options compared on the same points (plans, prices, competitors) → **comparisonTable**
 - Bulleted lists → **bulletList**
 
 ### Sentiment Guidelines for headlineCards
@@ -624,8 +671,8 @@ Return a JSON array of component specifications:
 ## Important Guidelines
 
 1. **COMPREHENSIVE COVERAGE**: Generate a component for EVERY major section — do NOT skip sections after the first few
-2. **Diversity First**: Aim for 6-8 different component types minimum. No single type should exceed 40% of total (except stepCard: a numbered list of steps is one stepCard per step, however many).
-3. **Break Up Patterns**: Never have more than 2 consecutive identical components
+2. **Diversity First**: Aim for 6-8 different component types minimum. No single type should exceed 40% of total (except stepCard and timelineEvent: one card per step or event, however many).
+3. **Break Up Patterns**: Never have more than 2 consecutive identical components (stepCard and timelineEvent excepted)
 4. **Use Width Hints**: Specify width_hint for visual balance (third for stats, full for code/tables, half for callouts)
 5. **Use Semantic Zones**: ALWAYS assign a zone to each component (hero, metrics, insights, content, resources)
 6. **Match Content to Best Type**: Use quoteCard for quotes, headlineCard for news, statCard for numbers, stepCard for procedures
@@ -789,9 +836,9 @@ def validate_component_variety(components: list[dict]) -> dict:
     max_consecutive = 1
     current_consecutive = 1
 
-    # Reason: a numbered list of steps is one stepCard per step; a run of them is not a variety violation.
+    # Reason: steps and dated events are one card each; a run of them is not a variety violation.
     def is_step(t: str) -> bool:
-        return t.lower() == 'stepcard'
+        return t.lower() in ('stepcard', 'timelineevent')
 
     for i in range(1, len(component_types)):
         if component_types[i] == component_types[i-1] and not is_step(component_types[i]):
