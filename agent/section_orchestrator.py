@@ -534,18 +534,21 @@ def drop_broken_records(components: list[A2UIComponent], body: str) -> list[A2UI
     the text. Table headers are the one thing the source may not have: a label of up to MAX_HEADER_WORDS words without a digit.
     A card that only repeats a kept record goes too. `body` includes the headings, since a sub-heading can be a card's title.
     """
+    if not any(map(_record_texts, components)):
+        return components
     words: list[str] = []
     edges = [0]
     for sentence in _source_sentences(_TABLE_ROW_RE.sub("", body)):
         words += _exact_words(sentence)
         edges.append(len(words))
+    ends = set(edges)
     folded = _fold(body)
     headings = {_fold(m.group(2)) for m in _MD_HEADING_RE.finditer(body)}
 
     def whole(texts: list[str]) -> bool:
         after = 0
         for needle in map(_exact_words, texts):
-            at = next((e for e in edges if e >= after and e + len(needle) in edges and words[e:e + len(needle)] == needle), None)
+            at = next((e for e in edges if e >= after and words[e:e + len(needle)] == needle and e + len(needle) in ends), None)
             if not needle or at is None:
                 return False
             after = at + len(needle)
