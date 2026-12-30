@@ -266,6 +266,88 @@ Every request to `/generate/plan` and `/generate/section` writes one log line wh
 
 ---
 
+## POST /generate/short — Shorter Text for Card and Deck
+
+Writes a shorter version of the text fields of a section's final components (the output of `/generate/section`), for the Card and Deck formats. Only fields over their budget are sent to the model, in one model call per request. Every result is checked in code; a component that fails any check gets no short. The full text is never changed.
+
+### Request
+
+```json
+{
+  "lang": "ar",
+  "components": [
+    { "id": "s1-2", "type": "calloutCard", "props": { "title": "النمو", "content": "ارتفعت مبيعات الشركة في السوق السعودي بنسبة ٢٥٪ خلال عام ٢٠٢٥ ..." } },
+    { "id": "s1-3", "type": "statCard", "props": { "value": "٢٥٪", "label": "نمو المبيعات في السوق السعودي خلال عام ٢٠٢٥ مقارنة بالعام السابق" } }
+  ],
+  "budgets": {
+    "calloutCard": { "title": 40, "content": 190 },
+    "statCard": { "label": 70 },
+    "keyTakeaways": { "title": 30, "items": 40 }
+  }
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `lang` | `"ar"` or `"en"` | Yes | Language of the text. Arabic is written in Fusha |
+| `components` | array (1 to 100) | Yes | `{id, type, props}` per component, ids unique. Other keys of a section component are ignored |
+| `budgets` | object | Yes | Component type -> prop name -> maximum visible characters (integer 1 to 5000). For a list prop (`items`) the budget is per item. A budget for `value` is a 422: a stat value is never sent to the model |
+
+Which fields are shortened: for each component, the props named in `budgets[type]` that hold non-empty text (a string, or a list of strings) and are over budget (for a list, any item over budget). A field within budget is not sent and does not appear in the response; the caller shows its full text. A component with no such field makes no model call and is listed in `rejected` as `"nothing over budget"`.
+
+Visible characters are counted after removing Arabic tashkeel and tatweel and collapsing whitespace runs.
+
+### Response (200)
+
+```json
+{
+  "short": {
+    "s1-2": { "content": "ارتفعت مبيعات الشركة ٢٥٪ في ٢٠٢٥" }
+  },
+  "rejected": {
+    "s1-3": "nothing over budget"
+  }
+}
+```
+
+- Every requested `id` is in exactly one of `short` and `rejected`.
+- `short[id]` has exactly the fields that were over budget, keyed by the component's own prop names; a list field is a list with the same number of items, in order.
+- `rejected[id]` is a short reason, for logs only; its wording is not part of the contract.
+
+### Checks (per field; any failure rejects the whole component)
+
+| Check | Rule |
+|-------|------|
+| Form | Not empty; no em dash (`—`), no en dash (`–`), no ellipsis (`…` or `...`) |
+| Numbers | Every number in the short is a whole number of the full text, compared with Arabic-Indic digits folded to Latin; the short uses no digit script the full text does not use |
+| Figures | A full text that contains numbers keeps at least one of them (for a list, at least one across all items); a short that drops all of them is rejected |
+| Latin and digit tokens | When the full text is mostly Arabic, every run of Latin letters or digits in the short is a whole run of the full text. When it is mostly Latin (English), only names and codes are checked: runs with a digit, ALL-CAPS tokens of 2 or more letters, and capitalized words that do not start a sentence. Ordinary English words may be paraphrased |
+| Script | The short is in the full text's main script: at least 30% Arabic letters when the full text is mostly Arabic, at most 70% when it is mostly Latin |
+| Length | Each string (each item of a list) is within its budget plus a tolerance of max(2 characters, 5% of the budget), and the field is at most 85% of the full text's visible length (at least 15% shorter; for a list, summed over its items). The client handles a small overshoot with its overflow steps |
+| Shape | The model returned the component as an object with exactly the fields sent, each of the same type (string or list) |
+
+Fusha and Arabic proper names cannot be checked in code; the prompt asks for them.
+
+### Model
+
+`SHORT_MODEL`, falling back to `COMPONENT_MODEL`, then the `/generate` default. Called through the same backend switch as the other endpoints (Codex locally, OpenRouter when deployed).
+
+### Errors
+
+Same body shape as `/generate/plan`.
+
+| Status | Cause | Retryable |
+|--------|-------|-----------|
+| 400 | Malformed JSON, or a non-numeric `Content-Length` | No |
+| 401 | Missing or wrong API key | No |
+| 413 | Request body over 1,000,000 bytes | No |
+| 422 | Invalid body (unknown `lang`, empty or over 100 `components`, duplicate ids, a budget outside 1 to 5000, a budget for `value`) | No |
+| 500 | The model call failed | Yes |
+
+Model output that is not valid JSON is not an error: every sent component is listed in `rejected`. The request writes one `[usage] endpoint=/generate/short` log line, as above.
+
+---
+
 ## DashboardState Schema
 
 Shared output shape for `POST /` and `POST /api/generate`.

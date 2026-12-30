@@ -24,6 +24,7 @@ from pydantic_ai.ag_ui import StateDeps
 from logger import logger, reset_log_file
 from section_orchestrator import MAX_INPUT_CHARS
 from section_api import plan_response, section_response
+from short_api import short_response
 from codex_backend import refuse_codex_when_deployed, resolved_backend
 
 # Configuration
@@ -291,6 +292,13 @@ async def generate_section_endpoint(request: Request):
     return await section_response(request)
 
 
+async def generate_short_endpoint(request: Request):
+    """Shorter text for the over-budget fields of a section's final components, checked in code."""
+    if err := verify_api_key(request):
+        return err
+    return await short_response(request)
+
+
 # Info endpoint for debugging / CopilotKit compatibility
 async def info_endpoint(request: Request):
     """Return agent information."""
@@ -326,6 +334,7 @@ async def root_get_endpoint(request: Request):
             "generate_sync": "POST /api/generate",
             "generate_plan": "POST /generate/plan",
             "generate_section": "POST /generate/section",
+            "generate_short": "POST /generate/short",
             "info": "GET /info",
             "health": "GET /health",
         },
@@ -346,6 +355,7 @@ app.routes.append(Route("/", root_handler, methods=["GET", "POST"]))
 app.routes.append(Route("/api/generate", sync_generate_endpoint, methods=["POST"]))
 app.routes.append(Route("/generate/plan", generate_plan_endpoint, methods=["POST"]))
 app.routes.append(Route("/generate/section", generate_section_endpoint, methods=["POST"]))
+app.routes.append(Route("/generate/short", generate_short_endpoint, methods=["POST"]))
 app.routes.append(Route("/info", info_endpoint, methods=["GET"]))
 app.routes.append(Route("/health", health_endpoint, methods=["GET"]))
 

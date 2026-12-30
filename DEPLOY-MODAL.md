@@ -48,3 +48,4 @@ JEV_DISABLED=1 uv run uvicorn ...                        # optional: skip the (c
   a throwaway `CODEX_HOME` that only links `auth.json`, and a minimal child environment (no API keys).
 - `COMPONENT_MODEL` sets the model for per-section component selection (OpenRouter id on Modal, e.g. `openai/gpt-5.6-luna`;
   prefix stripped for Codex). Unset = `GENERATE_MODEL`. Set it in the Modal secret `agui-generate-secrets` if wanted.
+- `SHORT_MODEL` sets the model for `/generate/short`; unset means `COMPONENT_MODEL`.
